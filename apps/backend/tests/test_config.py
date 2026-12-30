@@ -11,8 +11,17 @@ def test_production_requires_custom_jwt_secret():
         Settings(environment="production")
 
 
+def test_production_requires_separate_session_secret():
+    with pytest.raises(ValidationError, match="BLOODLINK_SESSION_SECRET"):
+        Settings(environment="production", jwt_secret="a-unique-production-secret")
+
+
 def test_production_accepts_custom_jwt_secret():
-    settings = Settings(environment="production", jwt_secret="a-unique-production-secret")
+    settings = Settings(
+        environment="production",
+        jwt_secret="a-unique-production-secret",
+        session_secret="another-unique-production-secret",
+    )
     assert settings.jwt_secret == "a-unique-production-secret"
 
 

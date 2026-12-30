@@ -14,5 +14,9 @@ services:
         sync: false
       - key: BLOODLINK_JWT_SECRET
         generateValue: true
+      - key: BLOODLINK_SESSION_SECRET
+        generateValue: true
       - key: BLOODLINK_CORS_ORIGINS
         value: '["https://bloodlink-eight-virid.vercel.app"]'
+      - key: BLOODLINK_WEB_APP_URL
+        value: https://bloodlink-eight-virid.vercel.app

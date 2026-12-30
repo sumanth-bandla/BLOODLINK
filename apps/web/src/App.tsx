@@ -1,12 +1,15 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom'
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Bell,
   ChevronDown,
   CircleHelp,
   Droplets,
+  Eye,
+  EyeOff,
   HeartHandshake,
   LayoutDashboard,
+  LogOut,
   MapPin,
   Menu,
   MessageCircle,
@@ -31,24 +34,158 @@ const navItems = [
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')
 type LiveEvent = { type: string; data?: Record<string, unknown>; user_id?: string; online?: boolean; available?: boolean }
-type LiveContextValue = { events: LiveEvent[]; connection: 'connected' | 'connecting' | 'disconnected' | 'signed-out' | 'unconfigured'; user: { id: string; full_name: string; email: string; role: string } | null }
+type AppUser = { id: string; full_name: string; email: string; role: string }
+type SessionStatus = 'loading' | 'authenticated' | 'anonymous' | 'unconfigured'
+type AuthContextValue = {
+  user: AppUser | null
+  status: SessionStatus
+  accessToken: string | null
+  setSession: (token: string) => Promise<void>
+  refreshSession: () => Promise<boolean>
+  signOut: () => Promise<void>
+}
+type LiveContextValue = { events: LiveEvent[]; connection: 'connected' | 'connecting' | 'disconnected' | 'signed-out' | 'unconfigured'; user: AppUser | null }
+
+let accessToken: string | null = null
+let refreshInFlight: Promise<string | null> | null = null
+let onSessionExpired = () => {}
+const AuthContext = createContext<AuthContextValue | null>(null)
 const LiveContext = createContext<LiveContextValue>({ events: [], connection: 'signed-out', user: null })
 
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+function setMemoryAccessToken(token: string | null) {
+  accessToken = token
+}
+
+function refreshAccessToken(): Promise<string | null> {
+  if (!API_URL) return Promise.resolve(null)
+  if (refreshInFlight) return refreshInFlight
+  refreshInFlight = (async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/v1/auth/refresh`, { method: 'POST', credentials: 'include' })
+      if (!response.ok) {
+        setMemoryAccessToken(null)
+        return null
+      }
+      const data = await response.json() as { access_token?: string }
+      if (!data.access_token) throw new Error('The session response did not include an access token.')
+      setMemoryAccessToken(data.access_token)
+      return data.access_token
+    } finally {
+      refreshInFlight = null
+    }
+  })()
+  return refreshInFlight
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}, canRefresh = true): Promise<T> {
   if (!API_URL) throw new Error('Public API URL is not configured for this deployment.')
-  const token = localStorage.getItem('bloodlink_access')
   const headers = new Headers(init.headers)
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-  if (token) headers.set('Authorization', `Bearer ${token}`)
+  if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
   const response = await fetch(`${API_URL}/api/v1${path}`, {
     ...init,
     headers,
+    credentials: 'include',
   })
+  if (response.status === 401 && canRefresh && accessToken && !path.startsWith('/auth/')) {
+    const refreshed = await refreshAccessToken()
+    if (refreshed) return apiFetch<T>(path, init, false)
+    onSessionExpired()
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}))
     throw new Error(body.detail || `Request failed (${response.status})`)
   }
   return response.json() as Promise<T>
+}
+
+function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<AppUser | null>(null)
+  const [status, setStatus] = useState<SessionStatus>('loading')
+  const [currentToken, setCurrentToken] = useState<string | null>(null)
+
+  const setSession = useCallback(async (token: string) => {
+    setMemoryAccessToken(token)
+    setCurrentToken(token)
+    try {
+      const currentUser = await apiFetch<AppUser>('/auth/me', {}, false)
+      setUser(currentUser)
+      setStatus('authenticated')
+    } catch (error) {
+      setMemoryAccessToken(null)
+      setCurrentToken(null)
+      setUser(null)
+      setStatus('anonymous')
+      throw error
+    }
+  }, [])
+
+  const refreshSession = useCallback(async () => {
+    if (!API_URL) {
+      setMemoryAccessToken(null)
+      setCurrentToken(null)
+      setUser(null)
+      setStatus('unconfigured')
+      return false
+    }
+    try {
+      const token = await refreshAccessToken()
+      if (!token) {
+        setCurrentToken(null)
+        setUser(null)
+        setStatus('anonymous')
+        return false
+      }
+      setCurrentToken(token)
+      const currentUser = await apiFetch<AppUser>('/auth/me', {}, false)
+      setUser(currentUser)
+      setStatus('authenticated')
+      return true
+    } catch {
+      setMemoryAccessToken(null)
+      setCurrentToken(null)
+      setUser(null)
+      setStatus('anonymous')
+      return false
+    }
+  }, [])
+
+  const signOut = useCallback(async () => {
+    try {
+      if (API_URL) {
+        const response = await fetch(`${API_URL}/api/v1/auth/logout`, { method: 'POST', credentials: 'include' })
+        if (!response.ok) throw new Error('The server could not revoke this session.')
+      }
+    } finally {
+      setMemoryAccessToken(null)
+      setCurrentToken(null)
+      setUser(null)
+      setStatus(API_URL ? 'anonymous' : 'unconfigured')
+    }
+  }, [])
+
+  useEffect(() => {
+    const expire = () => {
+      setMemoryAccessToken(null)
+      setCurrentToken(null)
+      setUser(null)
+      setStatus('anonymous')
+    }
+    onSessionExpired = expire
+    return () => {
+      if (onSessionExpired === expire) onSessionExpired = () => {}
+    }
+  }, [])
+
+  useEffect(() => { void refreshSession() }, [refreshSession])
+
+  return <AuthContext.Provider value={{ user, status, accessToken: currentToken, setSession, refreshSession, signOut }}>{children}</AuthContext.Provider>
+}
+
+function useAuth() {
+  const context = useContext(AuthContext)
+  if (!context) throw new Error('Authentication context is missing.')
+  return context
 }
 
 function useLive() {
@@ -58,24 +195,36 @@ function useLive() {
 function App() {
   return (
     <BrowserRouter>
-      <Routes>
+      <AuthProvider><Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
-        <Route path="/dashboard" element={<Dashboard />} />
-        <Route path="/forgot-password" element={<ComingSoonPage title="Password recovery" />} />
-        <Route path="/donors" element={<DonorsPage />} />
-        <Route path="/requests" element={<RequestsPage />} />
-        <Route path="/messages" element={<MessagesPage />} />
-        <Route path="/notifications" element={<NotificationsPage />} />
-        <Route path="/profile" element={<ProfilePage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="/help" element={<HelpPage />} />
-        <Route path="/admin" element={<ComingSoonPage title="Admin Dashboard" />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/auth/callback" element={<OAuthCallbackPage />} />
+        <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+        <Route path="/donors" element={<ProtectedRoute><DonorsPage /></ProtectedRoute>} />
+        <Route path="/requests" element={<ProtectedRoute><RequestsPage /></ProtectedRoute>} />
+        <Route path="/messages" element={<ProtectedRoute><MessagesPage /></ProtectedRoute>} />
+        <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
+        <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
+        <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+        <Route path="/help" element={<ProtectedRoute><HelpPage /></ProtectedRoute>} />
+        <Route path="/admin" element={<ProtectedRoute requiredRole="administrator"><ComingSoonPage title="Admin Dashboard" /></ProtectedRoute>} />
         <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      </Routes></AuthProvider>
     </BrowserRouter>
   )
+}
+
+function ProtectedRoute({ children, requiredRole }: { children: ReactNode; requiredRole?: string }) {
+  const { status, user } = useAuth()
+  const location = useLocation()
+  if (status === 'loading') return <main className="auth-loading" aria-live="polite">Checking your session…</main>
+  if (status !== 'authenticated' || (requiredRole && user?.role !== requiredRole)) {
+    return <Navigate to="/login" state={{ from: location }} replace />
+  }
+  return children
 }
 
 function LandingPage() {
@@ -100,6 +249,8 @@ function LandingPage() {
 
 function LoginPage() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const { setSession } = useAuth()
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
@@ -109,16 +260,17 @@ function LoginPage() {
     setLoading(true)
     const form = new FormData(event.currentTarget)
     try {
-      const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'}/api/v1/auth/login`, {
+      const response = await fetch(`${API_URL}/api/v1/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email: form.get('email'), password: form.get('password') }),
       })
-      const data = await response.json()
+      const data = await response.json() as { access_token: string; detail?: string }
       if (!response.ok) throw new Error(data.detail || 'Sign in failed')
-      localStorage.setItem('bloodlink_access', data.access_token)
-      localStorage.setItem('bloodlink_refresh', data.refresh_token)
-      navigate('/dashboard')
+      await setSession(data.access_token)
+      const target = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname || '/dashboard'
+      navigate(target, { replace: true })
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Sign in failed')
     } finally {
@@ -140,14 +292,15 @@ function RegisterPage() {
     setLoading(true)
     const form = new FormData(event.currentTarget)
     try {
-      const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'}/api/v1/auth/register`, {
+      const response = await fetch(`${API_URL}/api/v1/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ full_name: form.get('fullName'), email: form.get('email'), password: form.get('password'), role: form.get('role') }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.detail || 'Registration failed')
-      navigate('/login')
+      navigate('/login?registered=1')
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Registration failed')
     } finally {
@@ -160,6 +313,43 @@ function RegisterPage() {
 
 function AuthPage({ mode, onSubmit, error, loading }: { mode: 'login' | 'register'; onSubmit: (event: React.FormEvent<HTMLFormElement>) => void; error: string; loading: boolean }) {
   const register = mode === 'register'
+  const [providers, setProviders] = useState<Record<string, boolean>>({})
+  const [providerError, setProviderError] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [searchParams] = useSearchParams()
+  useEffect(() => {
+    if (!API_URL) {
+      setProviderError('Authentication is unavailable until a public API is configured.')
+      return
+    }
+    let active = true
+    fetch(`${API_URL}/api/v1/auth/providers`, { credentials: 'include' })
+      .then(async (response) => {
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.detail || 'Could not load sign-in providers')
+        if (active) {
+          const available = data.providers || {}
+          setProviders(available)
+          setProviderError(Object.values(available).some(Boolean) ? '' : 'Social sign-in is unavailable until provider credentials are configured.')
+        }
+      })
+      .catch((caught: unknown) => {
+        if (active) setProviderError(caught instanceof Error ? caught.message : 'Could not load sign-in providers')
+      })
+    return () => { active = false }
+  }, [])
+
+  const authErrorMessages: Record<string, string> = {
+    account_exists: 'An account already uses this email. Sign in with that account instead.',
+    account_unavailable: 'This account is currently unavailable.',
+    logout_failed: 'The server could not confirm logout. Your local session was cleared; please sign in again.',
+    provider_email_unverified: 'Verify your email with the provider before continuing.',
+    provider_failed: 'The provider could not complete sign-in. Please try again.',
+    provider_profile_incomplete: 'The provider did not return the required identity details.',
+    provider_unavailable: 'This sign-in provider is not configured yet.',
+  }
+  const callbackError = searchParams.get('auth_error')
+  const registered = searchParams.get('registered') === '1'
   return (
     <main className="auth-shell">
       <section className="auth-brand-panel">
@@ -173,15 +363,100 @@ function AuthPage({ mode, onSubmit, error, loading }: { mode: 'login' | 'registe
           {register && <label>Full name<input name="fullName" type="text" required minLength={2} placeholder="Alex Kumar" /></label>}
           <label>Email address<input name="email" type="email" required placeholder="you@example.com" /></label>
           {register && <label>Account role<select name="role" defaultValue="donor"><option value="donor">Donor</option><option value="requester">Blood Requester</option><option value="hospital">Hospital Representative</option><option value="blood_bank">Blood Bank Representative</option></select></label>}
-          <label>Password<input name="password" type="password" required minLength={register ? 10 : 1} placeholder={register ? 'At least 10 characters' : 'Enter your password'} /></label>
+          <label className="password-label">Password<div className="password-input-wrap"><input name="password" type={showPassword ? 'text' : 'password'} required minLength={register ? 10 : 1} maxLength={128} autoComplete={register ? 'new-password' : 'current-password'} placeholder={register ? 'At least 10 characters' : 'Enter your password'} /><button className="password-toggle" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword((shown) => !shown)}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>
           {!register && <Link className="forgot-link" to="/forgot-password">Forgot password?</Link>}
+          {!register && registered && <p className="success-message" role="status">Your account is ready. Sign in to continue.</p>}
+          {callbackError && <p className="form-error" role="alert">{authErrorMessages[callbackError] || 'Sign-in could not be completed.'}</p>}
           {error && <p className="form-error" role="alert">{error}</p>}
-          <button className="auth-submit" type="submit" disabled={loading}>{loading ? 'Please wait...' : register ? 'Create account' : 'Sign in'}</button>
+          {!API_URL && <p className="auth-info" role="status">The public API is not connected yet. Authentication is unavailable on this preview.</p>}
+          <button className="auth-submit" type="submit" disabled={loading || !API_URL}>{loading ? 'Please wait...' : register ? 'Create account' : 'Sign in'}</button>
+          <div className="auth-divider"><span>OR CONTINUE WITH</span></div>
+          <div className="social-options">
+            {(['google', 'facebook', 'linkedin'] as const).map((provider) => {
+              const label = provider === 'google' ? 'Google' : provider === 'facebook' ? 'Facebook' : 'LinkedIn'
+              const enabled = Boolean(API_URL && providers[provider])
+              return <button className="social-button" type="button" key={provider} disabled={!enabled} title={enabled ? `Continue with ${label}` : `${label} sign-in is not configured`} onClick={() => window.location.assign(`${API_URL}/api/v1/auth/oauth/${provider}`)}><span className={`provider-mark ${provider}`}>{label[0]}</span>Continue with {label}</button>
+            })}
+          </div>
+          {providerError && <p className="auth-info" role="status">{providerError}</p>}
           <p className="auth-switch">{register ? 'Already have an account?' : 'New to BLOODLINK?'} <Link to={register ? '/login' : '/register'}>{register ? 'Sign in' : 'Create account'}</Link></p>
         </form>
       </section>
     </main>
   )
+}
+
+function ForgotPasswordPage() {
+  const [email, setEmail] = useState('')
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setError('')
+    setNotice('')
+    setLoading(true)
+    try {
+      const result = await apiFetch<{ message: string }>('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) })
+      setNotice(result.message)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not request a password reset')
+    } finally {
+      setLoading(false)
+    }
+  }
+  return <AuthFrame><form className="auth-form" onSubmit={submit}><p className="eyebrow">ACCOUNT RECOVERY</p><h1>Reset your password</h1><p className="auth-description">Enter your account email and we’ll send a one-time reset link if it’s registered.</p><label>Email address<input type="email" required autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>{!API_URL && <p className="auth-info" role="status">Password recovery is unavailable until a public API is configured.</p>}{error && <p className="form-error" role="alert">{error}</p>}{notice && <p className="auth-info" role="status">{notice}</p>}<button className="auth-submit" type="submit" disabled={loading || !API_URL}>{loading ? 'Sending…' : 'Send reset link'}</button><p className="auth-switch"><Link to="/login">Back to sign in</Link></p></form></AuthFrame>
+}
+
+function ResetPasswordPage() {
+  const [searchParams] = useSearchParams()
+  const [showPassword, setShowPassword] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [token] = useState(() => searchParams.get('token') || '')
+  useEffect(() => {
+    if (token) window.history.replaceState({}, '', window.location.pathname)
+  }, [token])
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setError('')
+    setNotice('')
+    setLoading(true)
+    const form = new FormData(event.currentTarget)
+    try {
+      const result = await apiFetch<{ message: string }>('/auth/reset-password', { method: 'POST', body: JSON.stringify({ token, password: form.get('password') }) })
+      setNotice(result.message)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not reset the password')
+    } finally {
+      setLoading(false)
+    }
+  }
+  return <AuthFrame><form className="auth-form" onSubmit={submit}><p className="eyebrow">ACCOUNT RECOVERY</p><h1>Choose a new password</h1>{!token ? <p className="form-error" role="alert">This reset link is missing its token. Request another link.</p> : <label className="password-label">New password<div className="password-input-wrap"><input name="password" type={showPassword ? 'text' : 'password'} required minLength={10} maxLength={128} autoComplete="new-password" placeholder="At least 10 characters" /><button className="password-toggle" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((shown) => !shown)}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>}{error && <p className="form-error" role="alert">{error}</p>}{notice && <p className="auth-info" role="status">{notice}</p>}<button className="auth-submit" type="submit" disabled={loading || !token || !API_URL || Boolean(notice)}>{loading ? 'Saving…' : 'Reset password'}</button><p className="auth-switch"><Link to="/login">Back to sign in</Link></p></form></AuthFrame>
+}
+
+function AuthFrame({ children }: { children: ReactNode }) {
+  return <main className="auth-shell"><section className="auth-brand-panel"><Link className="landing-brand auth-brand" to="/"><span><Droplets size={22} /></span>BLOODLINK</Link><div><h2>One connection can make a difference.</h2><p>Securely connect with a trusted donation network.</p></div></section><section className="auth-form-panel">{children}</section></main>
+}
+
+function OAuthCallbackPage() {
+  const navigate = useNavigate()
+  const { refreshSession } = useAuth()
+  const [searchParams] = useSearchParams()
+  const providerError = searchParams.get('auth_error')
+  useEffect(() => {
+    if (providerError) {
+      navigate(`/login?auth_error=${encodeURIComponent(providerError)}`, { replace: true })
+      return
+    }
+    let active = true
+    void refreshSession().then((authenticated) => {
+      if (active) navigate(authenticated ? '/dashboard' : '/login?auth_error=provider_failed', { replace: true })
+    })
+    return () => { active = false }
+  }, [navigate, providerError, refreshSession])
+  return <main className="auth-callback" aria-live="polite">Completing your secure sign-in…</main>
 }
 
 function ComingSoonPage({ title }: { title: string }) {
@@ -198,13 +473,13 @@ type DonorItem = { id: string; user_id: string; blood_group: string; city: strin
 type NotificationItem = { id: string; kind: string; title: string; preview: string; read: boolean; created_at: string }
 type ConversationItem = { id: string; participant_id: string; participant_name: string; created_at: string }
 type MessageItem = { id: string; conversation_id: string; sender_id: string; content: string; created_at: string }
-type AppUser = { id: string; full_name: string; email: string; role: string }
 
 function WorkspaceLayout({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [connection, setConnection] = useState<LiveContextValue['connection']>('connecting')
   const [events, setEvents] = useState<LiveEvent[]>([])
-  const [user, setUser] = useState<AppUser | null>(null)
+  const { user, status, accessToken, setSession, signOut } = useAuth()
+  const navigate = useNavigate()
 
   useEffect(() => {
     let stopped = false
@@ -212,7 +487,9 @@ function WorkspaceLayout({ children }: { children: ReactNode }) {
     let reconnectTimer: number | undefined
     let pingTimer: number | undefined
     let retries = 0
-    if (!API_URL) {
+    let activeAccessToken = accessToken
+    if (status === 'loading') return
+    if (!API_URL || status === 'unconfigured') {
       setConnection('unconfigured')
       return
     }
@@ -220,20 +497,17 @@ function WorkspaceLayout({ children }: { children: ReactNode }) {
       setConnection('disconnected')
       return
     }
-    const token = localStorage.getItem('bloodlink_access')
-    if (!token) {
+    if (status !== 'authenticated' || !activeAccessToken) {
       setConnection('signed-out')
       return
     }
 
-    apiFetch<AppUser>('/auth/me').then(setUser).catch(() => setUser(null))
-
-    const connect = (accessToken: string) => {
+    const connect = (token: string) => {
       if (stopped) return
       setConnection('connecting')
       const url = new URL('/api/v1/events/ws', API_URL)
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-      url.searchParams.set('token', accessToken)
+      url.searchParams.set('token', token)
       socket = new WebSocket(url)
       socket.onopen = () => {
         retries = 0
@@ -253,45 +527,39 @@ function WorkspaceLayout({ children }: { children: ReactNode }) {
         if (stopped) return
         setConnection('disconnected')
         if (event.code === 4401) {
-          const refreshToken = localStorage.getItem('bloodlink_refresh')
-          if (!refreshToken) {
-            setConnection('signed-out')
-            return
-          }
           try {
-            const response = await fetch(`${API_URL}/api/v1/auth/refresh`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ refresh_token: refreshToken }),
-            })
-            if (!response.ok) throw new Error('Session expired')
-            const refreshed = await response.json()
-            localStorage.setItem('bloodlink_access', refreshed.access_token)
-            localStorage.setItem('bloodlink_refresh', refreshed.refresh_token)
-            connect(refreshed.access_token)
+            const refreshed = await refreshAccessToken()
+            if (!refreshed) throw new Error('Session expired')
+            await setSession(refreshed)
             return
           } catch {
-            localStorage.removeItem('bloodlink_access')
-            localStorage.removeItem('bloodlink_refresh')
-            setUser(null)
             setConnection('signed-out')
             return
           }
         }
         retries += 1
-        if (retries <= 5) reconnectTimer = window.setTimeout(() => connect(localStorage.getItem('bloodlink_access') || ''), Math.min(1000 * 2 ** (retries - 1), 15000))
+        if (retries <= 5) reconnectTimer = window.setTimeout(() => connect(activeAccessToken || ''), Math.min(1000 * 2 ** (retries - 1), 15000))
       }
     }
-    connect(token)
+    connect(activeAccessToken)
     return () => {
       stopped = true
       if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
       if (pingTimer !== undefined) window.clearInterval(pingTimer)
       socket?.close()
     }
-  }, [])
+  }, [accessToken, setSession, status])
 
   const context = { events, connection, user }
+  async function handleSignOut() {
+    try {
+      await signOut()
+      navigate('/login', { replace: true })
+    } catch {
+      navigate('/login?auth_error=logout_failed', { replace: true })
+    }
+  }
+
   return (
     <LiveContext.Provider value={context}>
       <div className="app-shell">
@@ -331,6 +599,7 @@ function WorkspaceLayout({ children }: { children: ReactNode }) {
                 <div className="profile-copy"><strong>{user?.full_name || 'Sign in'}</strong><span>{user?.role.replace('_', ' ') || 'Account'}</span></div>
                 <ChevronDown size={16} />
               </NavLink>
+              {user && <button className="signout-button" type="button" onClick={() => void handleSignOut()} aria-label="Sign out"><LogOut size={18} /><span>Sign out</span></button>}
             </div>
           </header>
           <div className="content">{children}</div>
@@ -425,7 +694,7 @@ function DonorsContent() {
   const [city, setCity] = useState('')
   const [donors, setDonors] = useState<DonorItem[]>([])
   const [onlineUsers, setOnlineUsers] = useState<Record<string, boolean>>({})
-  const { events } = useLive()
+  const { events, user } = useLive()
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   async function search(event?: React.FormEvent) {
@@ -439,8 +708,7 @@ function DonorsContent() {
     try {
       const data = await apiFetch<{ items: DonorItem[] }>(`/donors?${query}`)
       setDonors(data.items)
-      const token = localStorage.getItem('bloodlink_access')
-      if (token && data.items.length) {
+      if (user && data.items.length) {
         const ids = new URLSearchParams()
         data.items.forEach((donor) => ids.append('ids', donor.user_id))
         try {

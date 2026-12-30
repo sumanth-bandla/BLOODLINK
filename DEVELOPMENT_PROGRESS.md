@@ -20,10 +20,13 @@
 
 - [x] Registration and login APIs
 - [x] Argon2 password hashing
-- [x] Access tokens and refresh-token rotation
-- [x] Secure logout
+- [x] In-memory access tokens and rotating HttpOnly refresh cookies
+- [x] Session revocation on logout and password reset
 - [x] Current-user endpoint
-- [x] Landing, login, and registration web pages
+- [x] Protected web routes, logout, and login/registration password visibility
+- [x] One-use password reset tokens and reset forms
+- [x] Real OAuth authorization-code flows for Google, Facebook, and LinkedIn
+- [ ] Production SMTP and OAuth provider credentials must be configured before email recovery or social sign-in can be used
 - [x] Authentication backend tests
 
 ## Phase 3-7 — Core Modules

@@ -151,7 +151,7 @@ The Vercel configuration is in [`apps/web/vercel.json`](apps/web/vercel.json). I
 Before making a usable public deployment:
 
 1. Create a Supabase PostgreSQL project. In its connection settings, select the session pooler for an IPv4-only host such as Render, require SSL, and keep the connection string private.
-2. Create a Render Blueprint from this repository. [`render.yaml`](render.yaml) configures the API and generates a unique JWT secret. In the prompted `BLOODLINK_DATABASE_URL`, use the Supabase session-pooler URL. Standard `postgresql://` URLs are supported.
+2. Create a Render Blueprint from this repository. [`render.yaml`](render.yaml) configures the API and generates separate JWT and signed-session secrets. In the prompted `BLOODLINK_DATABASE_URL`, use the Supabase session-pooler URL. Standard `postgresql://` URLs are supported.
 3. Configure `VITE_API_URL` in the Vercel project’s Production environment to the Render API origin, then redeploy.
 4. Test sign-in, database-backed API calls, and WebSockets on the deployed site.
 
@@ -164,6 +164,26 @@ The public Vercel deployment currently serves the frontend only. Its backend URL
 **Do not use localhost for the deployed `VITE_API_URL`.** A browser visitor’s `127.0.0.1` points to their own computer, not the BLOODLINK server. Vercel hosts the web app; it does not make the current local API or local database public. Android app builds/distribution are separate from Vercel and are not included in this web deployment.
 
 **Android / Google Play:** the existing Expo screen still uses hard-coded sample counts and fictional requests, so it is not ready for a public Play Store release. A release also needs an authorized Expo/Google Play account, a production API URL, store listing assets, privacy/data-safety disclosures, and end-to-end testing. Do not publish it until those requirements are complete.
+
+## 🔐 Authentication configuration
+
+Email/password registration and login use Argon2 password hashes and the BLOODLINK API. Access tokens stay in web-app memory; rotating refresh tokens are stored as HttpOnly cookies and revoked on logout or password reset. Production requires separate JWT and signed-session secrets. Private workspace routes require an active session. Public registration cannot assign the administrator role.
+
+The current Vercel and Render hosts are cross-site, so production refresh cookies use `SameSite=None; Secure`. Some browsers restrict cross-site cookies; for reliable production sessions, use frontend and API custom domains under the same site.
+
+Password recovery needs a real SMTP service. Set `BLOODLINK_SMTP_HOST`, `BLOODLINK_SMTP_PORT`, `BLOODLINK_SMTP_USERNAME`, `BLOODLINK_SMTP_PASSWORD`, and `BLOODLINK_SMTP_FROM_EMAIL` in the backend’s private environment. Until then, the API reports recovery as unavailable instead of pretending to send email.
+
+Social login uses provider authorization-code flows; no provider login is simulated. Configure each provider’s client ID and secret only in the backend environment:
+
+| Provider | Backend variables | Exact callback URL |
+| --- | --- | --- |
+| Google | `BLOODLINK_GOOGLE_CLIENT_ID`, `BLOODLINK_GOOGLE_CLIENT_SECRET` | `<BLOODLINK_BACKEND_PUBLIC_URL>/api/v1/auth/oauth/google/callback` |
+| Facebook | `BLOODLINK_FACEBOOK_CLIENT_ID`, `BLOODLINK_FACEBOOK_CLIENT_SECRET` | `<BLOODLINK_BACKEND_PUBLIC_URL>/api/v1/auth/oauth/facebook/callback` |
+| LinkedIn | `BLOODLINK_LINKEDIN_CLIENT_ID`, `BLOODLINK_LINKEDIN_CLIENT_SECRET` | `<BLOODLINK_BACKEND_PUBLIC_URL>/api/v1/auth/oauth/linkedin/callback` |
+
+On Render, `RENDER_EXTERNAL_URL` supplies the backend origin unless `BLOODLINK_BACKEND_PUBLIC_URL` is explicitly set. Set `BLOODLINK_WEB_APP_URL` to the exact frontend origin. Google and LinkedIn sign-in require verified provider email claims. A provider can link to an existing account only when the stored email and provider both already prove ownership; otherwise BLOODLINK refuses unsafe automatic linking.
+
+OAuth credentials and SMTP passwords must never be committed or placed in frontend `VITE_*` variables. Register the exact callback URLs above in each provider dashboard. The web app discovers which providers are actually configured and disables the rest.
 
 ## 🛡️ Safety and privacy
 

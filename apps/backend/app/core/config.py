@@ -6,6 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 _DEVELOPMENT_JWT_SECRET = "development-only-change-before-production"
+_DEVELOPMENT_SESSION_SECRET = "development-only-session-secret-change-before-production"
 
 
 class Settings(BaseSettings):
@@ -21,13 +22,29 @@ class Settings(BaseSettings):
     ]
     log_level: str = "INFO"
     jwt_secret: str = _DEVELOPMENT_JWT_SECRET
+    session_secret: str = _DEVELOPMENT_SESSION_SECRET
     access_token_minutes: int = 15
     refresh_token_days: int = 7
+    backend_public_url: str | None = None
+    web_app_url: str = "http://localhost:5173"
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    facebook_client_id: str | None = None
+    facebook_client_secret: str | None = None
+    linkedin_client_id: str | None = None
+    linkedin_client_secret: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_from_email: str | None = None
 
     @model_validator(mode="after")
     def require_production_jwt_secret(self):
         if self.environment.lower() == "production" and self.jwt_secret == _DEVELOPMENT_JWT_SECRET:
             raise ValueError("BLOODLINK_JWT_SECRET must be set to a unique value in production")
+        if self.environment.lower() == "production" and self.session_secret == _DEVELOPMENT_SESSION_SECRET:
+            raise ValueError("BLOODLINK_SESSION_SECRET must be set to a unique value in production")
         return self
 
     model_config = SettingsConfigDict(
