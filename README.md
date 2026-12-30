@@ -1,36 +1,84 @@
-# BLOODLINK
+<div align="center">
 
-BLOODLINK is a healthcare-focused blood donation and communication platform for connecting donors, requesters, hospitals, and verified blood banks.
+# 🩸 BLOODLINK
 
-## Phase 1 Status
+### One Connection Can Make a Difference.
 
-The foundation phase includes:
+**A privacy-minded network connecting blood donors, requesters, hospitals, and blood banks.**
 
-- React 19 + TypeScript + Vite web application
-- Responsive healthcare dashboard
-- FastAPI backend with modular API structure
-- SQLAlchemy database foundation
-- SQLite local development database
-- PostgreSQL Docker configuration
-- Alembic migration setup
-- Redis Docker service
-- API and database health check
-- Docker Compose infrastructure
-- CORS configuration and environment templates
+[Web app](apps/web/) · [Backend API](apps/backend/) · [Android app](apps/mobile/) · [Architecture](docs/architecture/phase-1.md)
 
-## Local Development
+</div>
 
-### Web
+---
 
-```powershell
-cd apps\web
-npm.cmd install
-npm.cmd run dev
+## ✨ Project at a glance
+
+| Area | Current implementation |
+| --- | --- |
+| 🖥️ Web | Responsive React + TypeScript application, Vite build |
+| ⚙️ API | FastAPI, SQLAlchemy 2, Pydantic, Swagger/OpenAPI |
+| 🔐 Authentication | Registration, login, Argon2 password hashing, access tokens, rotating refresh tokens |
+| 🩸 Donor network | Donor profile and availability APIs, blood group and city search |
+| 🏥 Requests | Blood request creation, listing, details, and cancellation |
+| 💬 Live features | Authenticated WebSocket events for messages, request updates, notifications, and online presence |
+| 📱 Android | Expo + React Native starter dashboard |
+| 🗄️ Data | SQLite for local development; PostgreSQL/Supabase configuration and schema migration |
+| 🧰 Infrastructure | Docker Compose definitions for PostgreSQL, Redis, API, and web |
+
+> **Scope note:** This is an actively developed foundation, not a fully production-ready medical platform. Password reset and email verification, production identity and authorization review, scalable multi-instance realtime delivery, and complete call features are not finished.
+
+## 🧭 Architecture
+
+```mermaid
+flowchart LR
+    Donor[🩸 Donor / Requester] --> Web[🖥️ React web app]
+    Donor --> Mobile[📱 Expo Android app]
+    Web -->|HTTPS REST| API[⚙️ FastAPI]
+    Web <-->|Authenticated WebSocket| API
+    Mobile -->|HTTPS REST| API
+    API --> DB[(🗄️ PostgreSQL / Supabase)]
+    API -. local development .-> SQLite[(SQLite)]
+    API -. configured service .-> Redis[(Redis)]
 ```
 
-Web URL: http://localhost:5173
+```text
+BLOODLINK/
+├── apps/
+│   ├── web/                 # React + TypeScript + Vite
+│   ├── backend/             # FastAPI app, API routes, models, tests
+│   └── mobile/              # Expo / React Native
+├── supabase/
+│   ├── config.jsonc         # Local Supabase CLI configuration
+│   └── migrations/          # PostgreSQL schema
+├── docs/                    # Architecture and project notes
+├── docker-compose.yml
+├── .env.example
+└── DEVELOPMENT_PROGRESS.md
+```
 
-### Backend
+## 🚀 Run locally
+
+### Requirements
+
+- Node.js 20+
+- Python 3.11+
+- Docker Desktop only if you want to run the Docker Compose or local Supabase stack
+
+### 1. Configure environment
+
+From the repository root:
+
+```powershell
+python -m venv .venv
+& .\.venv\Scripts\python.exe -m pip install -r apps\backend\requirements.txt
+Copy-Item .env.example .env
+Copy-Item apps\web\.env.example apps\web\.env.local
+```
+
+The checked-in example values are for local development only. Never commit `.env`, `.env.local`, passwords, or production keys.
+
+### 2. Start the API
 
 ```powershell
 cd apps\backend
@@ -38,54 +86,90 @@ cd apps\backend
 & ..\..\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 
-API URL: http://localhost:8000
-Swagger: http://localhost:8000/docs
-Health: http://localhost:8000/api/v1/health
+- API: <http://127.0.0.1:8000>
+- Swagger: <http://127.0.0.1:8000/docs>
+- Health check: <http://127.0.0.1:8000/api/v1/health>
 
-### Docker
+SQLite is the default when `BLOODLINK_DATABASE_URL` is unset.
+
+### 3. Start the web app
+
+In another terminal:
+
+```powershell
+cd apps\web
+npm.cmd ci
+npm.cmd run dev
+```
+
+Open <http://127.0.0.1:5173>.
+
+### 🐳 Docker Compose
+
+With Docker Desktop running:
 
 ```powershell
 docker compose up --build
 ```
 
-### Local Supabase
+### ☁️ Local Supabase
 
-Supabase CLI configuration and the initial schema migration are under `supabase/`.
-Copy `.env.example` to `.env`, then start the local Supabase stack (requires Docker Desktop):
+The local Supabase CLI config and schema migration are included. Docker Desktop or Podman must be installed and running:
 
 ```powershell
-Copy-Item .env.example .env
 npx.cmd supabase start
-```
-
-The backend reads `BLOODLINK_DATABASE_URL` from the repository-root `.env` and connects to the local Supabase PostgreSQL database on port `54322`. Apply the schema with:
-
-```powershell
 npx.cmd supabase db reset
 ```
 
-Local Supabase Studio is normally available at http://127.0.0.1:54323. The initial local setup uses Supabase PostgreSQL as the backend database; BLOODLINK’s FastAPI authentication remains the application authentication layer.
+Local Studio: <http://127.0.0.1:54323>
+Local PostgreSQL: `127.0.0.1:54322`
 
-## Validation
+The FastAPI application remains the app’s current authentication layer. The Supabase migration has RLS enabled; policies and a full Supabase Auth integration still need to be designed and reviewed before production use.
+
+## 🧪 Validate changes
 
 ```powershell
 cd apps\web
 npm.cmd run build
 
 cd ..\backend
-& ..\..\.venv\Scripts\python.exe -m pytest
+& ..\..\.venv\Scripts\python.exe -m pytest -q
 ```
 
-## Safety
+The backend tests use an isolated in-memory database so test accounts and requests do not pollute the local development database.
 
-BLOODLINK does not determine medical eligibility or blood compatibility. Those decisions must remain with qualified medical and blood-bank professionals.
+## 📡 Real-time behavior
 
-## Mobile
+After signing in, the web client opens an authenticated WebSocket at `/api/v1/events/ws`. It reconnects with refresh-token rotation and receives private messages, nearby request notifications, request events, and online-presence changes.
 
-```powershell
-cd apps\mobile
-npm.cmd install
-npm.cmd run android
-```
+The current event hub is process-local. A production deployment with multiple API instances needs a shared pub/sub transport (for example Redis) and additional monitoring, rate limits, and authorization review.
 
-Set `EXPO_PUBLIC_API_URL` to the backend URL for a physical Android device.
+## ▲ Deploy the web app on Vercel
+
+The Vercel configuration is in [`apps/web/vercel.json`](apps/web/vercel.json). In Vercel, import the repository and set the project **Root Directory** to `apps/web`; Vercel will build the Vite app and apply the SPA route fallback.
+
+Before making a usable public deployment:
+
+1. Deploy the FastAPI backend to a public HTTPS host.
+2. Provision a hosted PostgreSQL database and apply reviewed migrations.
+3. Configure `VITE_API_URL` in the Vercel project environment to the public API origin.
+4. Configure backend `BLOODLINK_DATABASE_URL`, a strong unique `BLOODLINK_JWT_SECRET`, and `BLOODLINK_CORS_ORIGINS` with the exact Vercel production URL.
+5. Test sign-in, API calls, and WebSockets on the deployed site.
+
+**Current web preview:** <https://bloodlink-eight-virid.vercel.app>
+
+The public Vercel deployment currently serves the frontend only. Its backend URL is intentionally unset, so sign-in, donor/request data, and live updates stay unavailable on that public preview until the FastAPI service and hosted database are deployed. Then add `VITE_API_URL` to the Vercel project’s Production environment and redeploy.
+
+**Do not use localhost for the deployed `VITE_API_URL`.** A browser visitor’s `127.0.0.1` points to their own computer, not the BLOODLINK server. Vercel hosts the web app; it does not make the current local API or local database public. Android app builds/distribution are separate from Vercel and are not included in this web deployment.
+
+## 🛡️ Safety and privacy
+
+- BLOODLINK does not determine blood compatibility or donation eligibility. Qualified medical and blood-bank professionals must make those decisions.
+- Public donor search does not return email addresses, phone numbers, or exact home addresses.
+- Do not upload real donor or patient information to development environments.
+- Do not claim end-to-end encryption: it is not implemented.
+- Never store production secrets in source control or expose service-role keys in browser code.
+
+## 📍 Project status
+
+See [`DEVELOPMENT_PROGRESS.md`](DEVELOPMENT_PROGRESS.md) for phase status and known deployment prerequisites.

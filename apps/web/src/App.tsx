@@ -29,12 +29,13 @@ const navItems = [
   { label: 'Notifications', icon: Bell, to: '/notifications' },
 ]
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
+const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')
 type LiveEvent = { type: string; data?: Record<string, unknown>; user_id?: string; online?: boolean; available?: boolean }
-type LiveContextValue = { events: LiveEvent[]; connection: 'connected' | 'connecting' | 'disconnected' | 'signed-out'; user: { id: string; full_name: string; email: string; role: string } | null }
+type LiveContextValue = { events: LiveEvent[]; connection: 'connected' | 'connecting' | 'disconnected' | 'signed-out' | 'unconfigured'; user: { id: string; full_name: string; email: string; role: string } | null }
 const LiveContext = createContext<LiveContextValue>({ events: [], connection: 'signed-out', user: null })
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (!API_URL) throw new Error('Public API URL is not configured for this deployment.')
   const token = localStorage.getItem('bloodlink_access')
   const headers = new Headers(init.headers)
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
@@ -211,6 +212,10 @@ function WorkspaceLayout({ children }: { children: ReactNode }) {
     let reconnectTimer: number | undefined
     let pingTimer: number | undefined
     let retries = 0
+    if (!API_URL) {
+      setConnection('unconfigured')
+      return
+    }
     if (localStorage.getItem('bloodlink_live_notifications') === 'false') {
       setConnection('disconnected')
       return
@@ -318,7 +323,7 @@ function WorkspaceLayout({ children }: { children: ReactNode }) {
             <div className="search-box"><Search size={18} /><input aria-label="Search" placeholder="Search donors, requests, or hospitals" /><kbd>⌘ K</kbd></div>
             <div className="topbar-actions">
               <div className={`live-pill ${connection}`} title={connection === 'connected' ? 'Real-time connection active' : 'Real-time connection status'}>
-                <Wifi size={14} />{connection === 'connected' ? 'Live' : connection === 'connecting' ? 'Connecting' : connection === 'signed-out' ? 'Sign in for live' : 'Reconnecting'}
+                <Wifi size={14} />{connection === 'connected' ? 'Live' : connection === 'connecting' ? 'Connecting' : connection === 'signed-out' ? 'Sign in for live' : connection === 'unconfigured' ? 'API needed' : 'Reconnecting'}
               </div>
               <NavLink className="icon-button" to="/notifications" aria-label="Notifications"><Bell size={20} /></NavLink>
               <NavLink className="profile-button" to={user ? '/profile' : '/login'} aria-label="Open profile">
@@ -373,11 +378,12 @@ function DashboardContent() {
         <Link className="primary-button" to="/requests"><HeartHandshake size={18} /> Create Blood Request</Link>
       </section>
       {connection === 'signed-out' && <div className="inline-notice">Sign in to enable live messaging, notifications, and online status. <Link to="/login">Sign in</Link></div>}
+      {connection === 'unconfigured' && <div className="inline-notice">This web preview is public, but its API isn’t connected yet. Authentication and live features will work after a hosted API URL is configured.</div>}
       {loadError && <p className="form-error" role="alert">{loadError}</p>}
       <section className="stats-grid" aria-label="Platform overview">
         <article className="stat-card"><div className="stat-icon red"><Droplets size={21} /></div><div><p>Available Donors</p><strong>{donorCount}</strong><span>From registered profiles</span></div></article>
         <article className="stat-card"><div className="stat-icon blue"><UsersRound size={21} /></div><div><p>Active Requests</p><strong>{requests.filter((request) => !['cancelled', 'fulfilled', 'expired'].includes(request.status)).length}</strong><span>Recently listed</span></div></article>
-        <article className="stat-card"><div className="stat-icon green"><Wifi size={21} /></div><div><p>Real-time status</p><strong className="status-value">{connection === 'connected' ? 'Live' : 'Offline'}</strong><span>{connection === 'connected' ? 'Updates connected' : 'Connect after sign-in'}</span></div></article>
+        <article className="stat-card"><div className="stat-icon green"><Wifi size={21} /></div><div><p>Real-time status</p><strong className="status-value">{connection === 'connected' ? 'Live' : connection === 'unconfigured' ? 'Pending' : 'Offline'}</strong><span>{connection === 'connected' ? 'Updates connected' : connection === 'unconfigured' ? 'API setup required' : 'Connect after sign-in'}</span></div></article>
         <article className="stat-card"><div className="stat-icon amber"><ShieldCheck size={21} /></div><div><p>Safety first</p><strong className="status-value">Verified</strong><span>Medical checks by professionals</span></div></article>
       </section>
       <section className="dashboard-grid">
