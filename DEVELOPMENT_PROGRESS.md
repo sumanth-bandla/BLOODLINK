@@ -1,0 +1,57 @@
+# BLOODLINK Development Progress
+
+## Phase 1 — Foundation
+
+- [x] Workspace and monorepo structure inspected
+- [x] React 19 + TypeScript + Vite web application initialized
+- [x] Professional responsive dashboard implemented
+- [x] FastAPI application and modular API structure created
+- [x] SQLAlchemy database session and foundation model added
+- [x] SQLite local database configured
+- [x] PostgreSQL and Redis Docker services configured
+- [x] Alembic configuration and migration environment created
+- [x] API health endpoint implemented
+- [x] CORS and environment templates configured
+- [x] Phase 1 web production build passed
+- [x] Phase 1 backend health test passed
+- [x] Live API and web servers verified
+
+## Phase 2 — Authentication
+
+- [x] Registration and login APIs
+- [x] Argon2 password hashing
+- [x] Access tokens and refresh-token rotation
+- [x] Secure logout
+- [x] Current-user endpoint
+- [x] Landing, login, and registration web pages
+- [x] Authentication backend tests
+
+## Phase 3-7 — Core Modules
+
+- [x] Donor profile update and discovery APIs
+- [x] Blood request creation, listing, details, and cancellation APIs
+- [x] Conversation and message persistence endpoints
+- [x] WebSocket real-time messaging foundation
+- [x] Call signaling endpoint
+- [x] Notification APIs
+- [x] Administrator summary endpoint
+- [ ] Full file upload, medical verification, and push notification infrastructure remain production integrations
+
+## Phase 8 — Android
+
+- [x] Expo TypeScript application scaffolded
+- [x] BLOODLINK mobile dashboard implemented
+- [ ] Native SecureStore, Expo Router, and push notifications require final package/device configuration
+
+## Phase 9 — Validation
+
+- [x] Web production build passed
+- [x] Backend test suite passed
+- [ ] Docker Compose validation requires Docker Desktop or Docker CLI on this host
+
+## Supabase Local Development
+
+- [x] Supabase CLI initialized with local project config
+- [x] Initial PostgreSQL schema migration added with RLS enabled
+- [x] Backend configured to read repository-root `.env`
+- [ ] Local Supabase database startup and migration application are blocked until Docker Desktop or Podman is installed and available on PATH
