@@ -32,6 +32,9 @@
 - [x] Blood request creation, listing, details, and cancellation APIs
 - [x] Conversation and message persistence endpoints
 - [x] WebSocket real-time messaging foundation
+- [x] Authenticated real-time event stream for messages, requests, notifications, and online presence
+- [x] Working responsive main-menu pages for donors, requests, messages, notifications, profile, settings, and support
+- [x] Backend tests isolated from the local development database
 - [x] Call signaling endpoint
 - [x] Notification APIs
 - [x] Administrator summary endpoint
