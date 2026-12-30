@@ -150,17 +150,20 @@ The Vercel configuration is in [`apps/web/vercel.json`](apps/web/vercel.json). I
 
 Before making a usable public deployment:
 
-1. Deploy the FastAPI backend to a public HTTPS host.
-2. Provision a hosted PostgreSQL database and apply reviewed migrations.
-3. Configure `VITE_API_URL` in the Vercel project environment to the public API origin.
-4. Configure backend `BLOODLINK_DATABASE_URL`, a strong unique `BLOODLINK_JWT_SECRET`, and `BLOODLINK_CORS_ORIGINS` with the exact Vercel production URL.
-5. Test sign-in, API calls, and WebSockets on the deployed site.
+1. Create a Supabase PostgreSQL project. In its connection settings, select the session pooler for an IPv4-only host such as Render, require SSL, and keep the connection string private.
+2. Create a Render Blueprint from this repository. [`render.yaml`](render.yaml) configures the API and generates a unique JWT secret. In the prompted `BLOODLINK_DATABASE_URL`, use the Supabase session-pooler URL. Standard `postgresql://` URLs are supported.
+3. Configure `VITE_API_URL` in the Vercel project’s Production environment to the Render API origin, then redeploy.
+4. Test sign-in, database-backed API calls, and WebSockets on the deployed site.
+
+The Render Blueprint uses its free plan to avoid unexpected charges; free services can sleep when idle and are not suitable for a time-critical production service. Upgrade only after selecting a paid plan. The API event hub is currently process-local, so multi-instance realtime requires shared pub/sub before scaling.
 
 **Current web preview:** <https://bloodlink-eight-virid.vercel.app>
 
 The public Vercel deployment currently serves the frontend only. Its backend URL is intentionally unset, so sign-in, donor/request data, and live updates stay unavailable on that public preview until the FastAPI service and hosted database are deployed. Then add `VITE_API_URL` to the Vercel project’s Production environment and redeploy.
 
 **Do not use localhost for the deployed `VITE_API_URL`.** A browser visitor’s `127.0.0.1` points to their own computer, not the BLOODLINK server. Vercel hosts the web app; it does not make the current local API or local database public. Android app builds/distribution are separate from Vercel and are not included in this web deployment.
+
+**Android / Google Play:** the existing Expo screen still uses hard-coded sample counts and fictional requests, so it is not ready for a public Play Store release. A release also needs an authorized Expo/Google Play account, a production API URL, store listing assets, privacy/data-safety disclosures, and end-to-end testing. Do not publish it until those requirements are complete.
 
 ## 🛡️ Safety and privacy
 

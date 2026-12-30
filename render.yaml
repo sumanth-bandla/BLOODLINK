@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: bloodlink-api
+    runtime: docker
+    region: oregon
+    plan: free
+    dockerfilePath: ./apps/backend/Dockerfile
+    dockerContext: ./apps/backend
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: BLOODLINK_ENVIRONMENT
+        value: production
+      - key: BLOODLINK_DATABASE_URL
+        sync: false
+      - key: BLOODLINK_JWT_SECRET
+        generateValue: true
+      - key: BLOODLINK_CORS_ORIGINS
+        value: '["https://bloodlink-eight-virid.vercel.app"]'
