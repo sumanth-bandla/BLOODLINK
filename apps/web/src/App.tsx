@@ -82,6 +82,30 @@ function setMemoryAccessToken(token: string | null) {
   accessToken = token
 }
 
+function apiErrorMessage(detail: unknown, fallback: string): string {
+  if (typeof detail === 'string' && detail.trim()) return detail
+  if (Array.isArray(detail)) {
+    const messages = detail.flatMap((issue) => {
+      if (typeof issue !== 'object' || issue === null) return []
+      const rawMessage = 'msg' in issue && typeof issue.msg === 'string' ? issue.msg : ''
+      if (!rawMessage) return []
+      const location = 'loc' in issue && Array.isArray(issue.loc)
+        ? issue.loc.filter((part: unknown): part is string => typeof part === 'string' && part !== 'body').join(' ')
+        : ''
+      const fieldName = location.replace(/_/g, ' ')
+      const field = fieldName ? `${fieldName}: ` : ''
+      const message = rawMessage.startsWith('value is not a valid email address')
+        ? 'Enter a valid email address.'
+        : rawMessage === 'Field required'
+          ? 'This field is required.'
+          : rawMessage
+      return [`${field}${message}`]
+    })
+    if (messages.length) return messages.join('; ')
+  }
+  return fallback
+}
+
 function refreshAccessToken(): Promise<string | null> {
   if (!API_URL) return Promise.resolve(null)
   if (refreshInFlight) return refreshInFlight
@@ -108,19 +132,28 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, canRefresh = tr
   const headers = new Headers(init.headers)
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
-  const response = await fetch(`${API_URL}/api/v1${path}`, {
-    ...init,
-    headers,
-    credentials: 'include',
-  })
+  let response: Response
+  try {
+    response = await fetch(`${API_URL}/api/v1${path}`, {
+      ...init,
+      headers,
+      credentials: 'include',
+    })
+  } catch (caught) {
+    if (caught instanceof TypeError) {
+      throw new Error('Cannot connect to the BLOODLINK API. Check its URL and availability.')
+    }
+    throw caught
+  }
   if (response.status === 401 && canRefresh && accessToken && !path.startsWith('/auth/')) {
     const refreshed = await refreshAccessToken()
     if (refreshed) return apiFetch<T>(path, init, false)
     onSessionExpired()
   }
   if (!response.ok) {
-    const body = await response.json().catch(() => ({}))
-    throw new Error(body.detail || `Request failed (${response.status})`)
+    const body: unknown = await response.json().catch(() => null)
+    const detail = typeof body === 'object' && body !== null && 'detail' in body ? body.detail : undefined
+    throw new Error(apiErrorMessage(detail, `Request failed (${response.status})`))
   }
   return response.json() as Promise<T>
 }
@@ -286,14 +319,10 @@ function LoginPage() {
     setLoading(true)
     const form = new FormData(event.currentTarget)
     try {
-      const response = await fetch(`${API_URL}/api/v1/auth/login`, {
+      const data = await apiFetch<{ access_token: string }>('/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ email: form.get('email'), password: form.get('password') }),
-      })
-      const data = await response.json() as { access_token: string; detail?: string }
-      if (!response.ok) throw new Error(data.detail || 'Sign in failed')
+      }, false)
       await setSession(data.access_token)
       const target = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname || '/dashboard'
       navigate(target, { replace: true })
@@ -318,14 +347,10 @@ function RegisterPage() {
     setLoading(true)
     const form = new FormData(event.currentTarget)
     try {
-      const response = await fetch(`${API_URL}/api/v1/auth/register`, {
+      await apiFetch('/auth/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ full_name: form.get('fullName'), email: form.get('email'), password: form.get('password'), role: form.get('role') }),
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.detail || 'Registration failed')
       navigate('/login?registered=1')
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Registration failed')
@@ -344,15 +369,10 @@ function AuthPage({ mode, onSubmit, error, loading }: { mode: 'login' | 'registe
   const [showPassword, setShowPassword] = useState(false)
   const [searchParams] = useSearchParams()
   useEffect(() => {
-    if (!API_URL) {
-      setProviderError('Authentication is unavailable until a public API is configured.')
-      return
-    }
+    if (!API_URL) return
     let active = true
-    fetch(`${API_URL}/api/v1/auth/providers`, { credentials: 'include' })
-      .then(async (response) => {
-        const data = await response.json()
-        if (!response.ok) throw new Error(data.detail || 'Could not load sign-in providers')
+    void apiFetch<{ providers?: Record<string, boolean> }>('/auth/providers', {}, false)
+      .then((data) => {
         if (active) {
           const available = data.providers || {}
           setProviders(available)
@@ -386,8 +406,8 @@ function AuthPage({ mode, onSubmit, error, loading }: { mode: 'login' | 'registe
         <form className="auth-form" onSubmit={onSubmit}>
           <p className="eyebrow">{register ? 'CREATE YOUR ACCOUNT' : 'WELCOME BACK'}</p>
           <h1>{register ? 'Join BLOODLINK' : 'Sign in'}</h1>
-          {register && <label>Full name<input name="fullName" type="text" required minLength={2} placeholder="Alex Kumar" /></label>}
-          <label>Email address<input name="email" type="email" required placeholder="you@example.com" /></label>
+          {register && <label>Full name<input name="fullName" type="text" autoComplete="name" required minLength={2} placeholder="Alex Kumar" /></label>}
+          <label>Email address<input name="email" type="email" autoComplete="email" required placeholder="you@example.com" /></label>
           {register && <label>Account role<select name="role" defaultValue="donor"><option value="donor">Donor</option><option value="requester">Blood Requester</option><option value="hospital">Hospital Representative</option><option value="blood_bank">Blood Bank Representative</option></select></label>}
           <label className="password-label">Password<div className="password-input-wrap"><input name="password" type={showPassword ? 'text' : 'password'} required minLength={register ? 10 : 1} maxLength={128} autoComplete={register ? 'new-password' : 'current-password'} placeholder={register ? 'At least 10 characters' : 'Enter your password'} /><button className="password-toggle" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword((shown) => !shown)}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>
           {!register && <Link className="forgot-link" to="/forgot-password">Forgot password?</Link>}
