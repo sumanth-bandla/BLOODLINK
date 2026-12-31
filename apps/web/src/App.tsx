@@ -9,6 +9,7 @@ import {
   EyeOff,
   HeartHandshake,
   LayoutDashboard,
+  LoaderCircle,
   LogOut,
   MapPin,
   Menu,
@@ -32,14 +33,17 @@ const navItems = [
   { label: 'Notifications', icon: Bell, to: '/notifications' },
 ]
 
-const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')
+const API_URL = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')).replace(/\/+$/, '')
 type LiveEvent = { type: string; data?: Record<string, unknown>; user_id?: string; online?: boolean; available?: boolean }
 type AppUser = { id: string; full_name: string; email: string; role: string }
-type SessionStatus = 'loading' | 'authenticated' | 'anonymous' | 'unconfigured'
+type SessionStatus = 'loading' | 'authenticated' | 'anonymous' | 'unconfigured' | 'unavailable'
+type ApiStatus = 'checking' | 'available' | 'unconfigured' | 'unavailable'
 type SocialProvider = 'google' | 'facebook' | 'linkedin'
 type AuthContextValue = {
   user: AppUser | null
   status: SessionStatus
+  apiStatus: ApiStatus
+  apiError: string
   accessToken: string | null
   setSession: (token: string) => Promise<void>
   refreshSession: () => Promise<boolean>
@@ -112,10 +116,11 @@ function refreshAccessToken(): Promise<string | null> {
   refreshInFlight = (async () => {
     try {
       const response = await fetch(`${API_URL}/api/v1/auth/refresh`, { method: 'POST', credentials: 'include' })
-      if (!response.ok) {
+      if (response.status === 401) {
         setMemoryAccessToken(null)
         return null
       }
+      if (!response.ok) throw new Error(`Session refresh failed (${response.status}).`)
       const data = await response.json() as { access_token?: string }
       if (!data.access_token) throw new Error('The session response did not include an access token.')
       setMemoryAccessToken(data.access_token)
@@ -161,6 +166,8 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, canRefresh = tr
 function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(null)
   const [status, setStatus] = useState<SessionStatus>('loading')
+  const [apiStatus, setApiStatus] = useState<ApiStatus>(API_URL ? 'checking' : 'unconfigured')
+  const [apiError, setApiError] = useState('')
   const [currentToken, setCurrentToken] = useState<string | null>(null)
 
   const setSession = useCallback(async (token: string) => {
@@ -185,6 +192,8 @@ function AuthProvider({ children }: { children: ReactNode }) {
       setCurrentToken(null)
       setUser(null)
       setStatus('unconfigured')
+      setApiStatus('unconfigured')
+      setApiError('Set VITE_API_URL to the deployed HTTPS API origin.')
       return false
     }
     try {
@@ -200,12 +209,12 @@ function AuthProvider({ children }: { children: ReactNode }) {
       setUser(currentUser)
       setStatus('authenticated')
       return true
-    } catch {
+    } catch (error) {
       setMemoryAccessToken(null)
       setCurrentToken(null)
       setUser(null)
       setStatus('anonymous')
-      return false
+      throw error
     }
   }, [])
 
@@ -236,9 +245,46 @@ function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  useEffect(() => { void refreshSession() }, [refreshSession])
+  useEffect(() => {
+    let active = true
+    async function initializeSession() {
+      if (!API_URL) {
+        setStatus('unconfigured')
+        setApiError('Set VITE_API_URL to the deployed HTTPS API origin.')
+        return
+      }
+      try {
+        const response = await fetch(`${API_URL}/api/v1/health`, { cache: 'no-store' })
+        if (!response.ok) {
+          const body: unknown = await response.json().catch(() => null)
+          const detail = typeof body === 'object' && body !== null && 'detail' in body ? body.detail : undefined
+          throw new Error(typeof detail === 'string' ? detail : `API health check failed (${response.status}).`)
+        }
+        const health = await response.json() as { status?: string; database?: string }
+        if (health.status !== 'healthy' || health.database !== 'connected') {
+          throw new Error('The API is reachable, but its database health check did not pass.')
+        }
+        if (!active) return
+        setApiStatus('available')
+        setApiError('')
+        await refreshSession()
+      } catch (error) {
+        if (!active) return
+        setMemoryAccessToken(null)
+        setCurrentToken(null)
+        setUser(null)
+        setStatus('unavailable')
+        setApiStatus('unavailable')
+        setApiError(error instanceof TypeError
+          ? 'Cannot reach the API. Verify its HTTPS URL and CORS configuration.'
+          : error instanceof Error ? error.message : 'The API health check failed.')
+      }
+    }
+    void initializeSession()
+    return () => { active = false }
+  }, [refreshSession])
 
-  return <AuthContext.Provider value={{ user, status, accessToken: currentToken, setSession, refreshSession, signOut }}>{children}</AuthContext.Provider>
+  return <AuthContext.Provider value={{ user, status, apiStatus, apiError, accessToken: currentToken, setSession, refreshSession, signOut }}>{children}</AuthContext.Provider>
 }
 
 function useAuth() {
@@ -363,13 +409,15 @@ function RegisterPage() {
 }
 
 function AuthPage({ mode, onSubmit, error, loading }: { mode: 'login' | 'register'; onSubmit: (event: React.FormEvent<HTMLFormElement>) => void; error: string; loading: boolean }) {
+  const { apiStatus, apiError } = useAuth()
   const register = mode === 'register'
   const [providers, setProviders] = useState<Record<string, boolean>>({})
   const [providerError, setProviderError] = useState('')
+  const [providerLoading, setProviderLoading] = useState<SocialProvider | null>(null)
   const [showPassword, setShowPassword] = useState(false)
   const [searchParams] = useSearchParams()
   useEffect(() => {
-    if (!API_URL) return
+    if (apiStatus !== 'available') return
     let active = true
     void apiFetch<{ providers?: Record<string, boolean> }>('/auth/providers', {}, false)
       .then((data) => {
@@ -383,7 +431,7 @@ function AuthPage({ mode, onSubmit, error, loading }: { mode: 'login' | 'registe
         if (active) setProviderError(caught instanceof Error ? caught.message : 'Could not load sign-in providers')
       })
     return () => { active = false }
-  }, [])
+  }, [apiStatus])
 
   const authErrorMessages: Record<string, string> = {
     account_exists: 'An account already uses this email. Sign in with that account instead.',
@@ -406,6 +454,7 @@ function AuthPage({ mode, onSubmit, error, loading }: { mode: 'login' | 'registe
         <form className="auth-form" onSubmit={onSubmit}>
           <p className="eyebrow">{register ? 'CREATE YOUR ACCOUNT' : 'WELCOME BACK'}</p>
           <h1>{register ? 'Join BLOODLINK' : 'Sign in'}</h1>
+          <p className="auth-intro">{register ? 'Create your secure account and connect with your local donation network.' : 'Access your donor network, requests, and messages securely.'}</p>
           {register && <label>Full name<input name="fullName" type="text" autoComplete="name" required minLength={2} placeholder="Alex Kumar" /></label>}
           <label>Email address<input name="email" type="email" autoComplete="email" required placeholder="you@example.com" /></label>
           {register && <label>Account role<select name="role" defaultValue="donor"><option value="donor">Donor</option><option value="requester">Blood Requester</option><option value="hospital">Hospital Representative</option><option value="blood_bank">Blood Bank Representative</option></select></label>}
@@ -414,14 +463,23 @@ function AuthPage({ mode, onSubmit, error, loading }: { mode: 'login' | 'registe
           {!register && registered && <p className="success-message" role="status">Your account is ready. Sign in to continue.</p>}
           {callbackError && <p className="form-error" role="alert">{authErrorMessages[callbackError] || 'Sign-in could not be completed.'}</p>}
           {error && <p className="form-error" role="alert">{error}</p>}
-          {!API_URL && <p className="auth-info" role="status">The public API is not connected yet. Authentication is unavailable on this preview.</p>}
-          <button className="auth-submit" type="submit" disabled={loading || !API_URL}>{loading ? 'Please wait...' : register ? 'Create account' : 'Sign in'}</button>
+          {apiStatus === 'checking' && <p className="auth-info" role="status">Verifying the API and database connection…</p>}
+          {apiStatus === 'unconfigured' && <p className="auth-info" role="status">Authentication is unavailable because this deployment has no API URL configured.</p>}
+          {apiStatus === 'unavailable' && <p className="auth-info" role="alert">Authentication is temporarily unavailable. {apiError}</p>}
+          <button className="auth-submit" type="submit" disabled={loading || apiStatus !== 'available'} aria-busy={loading || apiStatus === 'checking'}>
+            {(loading || apiStatus === 'checking') && <LoaderCircle className="button-spinner" size={17} aria-hidden="true" />}
+            {loading ? 'Please wait…' : apiStatus === 'checking' ? 'Checking connection…' : register ? 'Create account' : 'Sign in'}
+          </button>
           <div className="auth-divider"><span>OR CONTINUE WITH</span></div>
           <div className="social-options">
             {(['google', 'facebook', 'linkedin'] as const).map((provider) => {
               const label = provider === 'google' ? 'Google' : provider === 'facebook' ? 'Facebook' : 'LinkedIn'
-              const enabled = Boolean(API_URL && providers[provider])
-              return <button className={`social-button ${provider}`} type="button" key={provider} disabled={!enabled} title={enabled ? `Continue with ${label}` : `${label} sign-in is not configured`} onClick={() => window.location.assign(`${API_URL}/api/v1/auth/oauth/${provider}`)}><SocialProviderIcon provider={provider} /><span>Continue with {label}</span></button>
+              const isLoading = providerLoading === provider
+              const enabled = Boolean(apiStatus === 'available' && providers[provider] && !providerLoading)
+              return <button className={`social-button ${provider}`} type="button" key={provider} disabled={!enabled} aria-busy={isLoading} title={enabled ? `Continue with ${label}` : `${label} sign-in is not configured or the API is unavailable`} onClick={() => { setProviderLoading(provider); window.location.assign(`${API_URL}/api/v1/auth/oauth/${provider}`) }}>
+                {isLoading ? <LoaderCircle className="button-spinner" size={18} aria-hidden="true" /> : <SocialProviderIcon provider={provider} />}
+                <span>{isLoading ? `Connecting to ${label}…` : `Continue with ${label}`}</span>
+              </button>
             })}
           </div>
           {providerError && <p className="auth-info" role="status">{providerError}</p>}
@@ -433,6 +491,7 @@ function AuthPage({ mode, onSubmit, error, loading }: { mode: 'login' | 'registe
 }
 
 function ForgotPasswordPage() {
+  const { apiStatus, apiError } = useAuth()
   const [email, setEmail] = useState('')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -451,10 +510,11 @@ function ForgotPasswordPage() {
       setLoading(false)
     }
   }
-  return <AuthFrame><form className="auth-form" onSubmit={submit}><p className="eyebrow">ACCOUNT RECOVERY</p><h1>Reset your password</h1><p className="auth-description">Enter your account email and we’ll send a one-time reset link if it’s registered.</p><label>Email address<input type="email" required autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>{!API_URL && <p className="auth-info" role="status">Password recovery is unavailable until a public API is configured.</p>}{error && <p className="form-error" role="alert">{error}</p>}{notice && <p className="auth-info" role="status">{notice}</p>}<button className="auth-submit" type="submit" disabled={loading || !API_URL}>{loading ? 'Sending…' : 'Send reset link'}</button><p className="auth-switch"><Link to="/login">Back to sign in</Link></p></form></AuthFrame>
+  return <AuthFrame><form className="auth-form" onSubmit={submit}><p className="eyebrow">ACCOUNT RECOVERY</p><h1>Reset your password</h1><p className="auth-description">Enter your account email and we’ll send a one-time reset link if it’s registered.</p><label>Email address<input type="email" required autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>{apiStatus !== 'available' && <p className="auth-info" role={apiStatus === 'unavailable' ? 'alert' : 'status'}>{apiStatus === 'checking' ? 'Verifying the API and database connection…' : apiStatus === 'unconfigured' ? 'Password recovery is unavailable because this deployment has no API URL configured.' : `Password recovery is temporarily unavailable. ${apiError}`}</p>}{error && <p className="form-error" role="alert">{error}</p>}{notice && <p className="auth-info" role="status">{notice}</p>}<button className="auth-submit" type="submit" disabled={loading || apiStatus !== 'available'} aria-busy={loading}>{loading && <LoaderCircle className="button-spinner" size={17} aria-hidden="true" />}{loading ? 'Sending…' : 'Send reset link'}</button><p className="auth-switch"><Link to="/login">Back to sign in</Link></p></form></AuthFrame>
 }
 
 function ResetPasswordPage() {
+  const { apiStatus, apiError } = useAuth()
   const [searchParams] = useSearchParams()
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
@@ -479,7 +539,7 @@ function ResetPasswordPage() {
       setLoading(false)
     }
   }
-  return <AuthFrame><form className="auth-form" onSubmit={submit}><p className="eyebrow">ACCOUNT RECOVERY</p><h1>Choose a new password</h1>{!token ? <p className="form-error" role="alert">This reset link is missing its token. Request another link.</p> : <label className="password-label">New password<div className="password-input-wrap"><input name="password" type={showPassword ? 'text' : 'password'} required minLength={10} maxLength={128} autoComplete="new-password" placeholder="At least 10 characters" /><button className="password-toggle" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((shown) => !shown)}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>}{error && <p className="form-error" role="alert">{error}</p>}{notice && <p className="auth-info" role="status">{notice}</p>}<button className="auth-submit" type="submit" disabled={loading || !token || !API_URL || Boolean(notice)}>{loading ? 'Saving…' : 'Reset password'}</button><p className="auth-switch"><Link to="/login">Back to sign in</Link></p></form></AuthFrame>
+  return <AuthFrame><form className="auth-form" onSubmit={submit}><p className="eyebrow">ACCOUNT RECOVERY</p><h1>Choose a new password</h1>{!token ? <p className="form-error" role="alert">This reset link is missing its token. Request another link.</p> : <label className="password-label">New password<div className="password-input-wrap"><input name="password" type={showPassword ? 'text' : 'password'} required minLength={10} maxLength={128} autoComplete="new-password" placeholder="At least 10 characters" /><button className="password-toggle" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((shown) => !shown)}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>}{apiStatus !== 'available' && <p className="auth-info" role={apiStatus === 'unavailable' ? 'alert' : 'status'}>{apiStatus === 'checking' ? 'Verifying the API and database connection…' : apiStatus === 'unconfigured' ? 'Password reset is unavailable because this deployment has no API URL configured.' : `Password reset is temporarily unavailable. ${apiError}`}</p>}{error && <p className="form-error" role="alert">{error}</p>}{notice && <p className="auth-info" role="status">{notice}</p>}<button className="auth-submit" type="submit" disabled={loading || !token || apiStatus !== 'available' || Boolean(notice)} aria-busy={loading}>{loading && <LoaderCircle className="button-spinner" size={17} aria-hidden="true" />}{loading ? 'Saving…' : 'Reset password'}</button><p className="auth-switch"><Link to="/login">Back to sign in</Link></p></form></AuthFrame>
 }
 
 function AuthFrame({ children }: { children: ReactNode }) {
@@ -488,7 +548,7 @@ function AuthFrame({ children }: { children: ReactNode }) {
 
 function OAuthCallbackPage() {
   const navigate = useNavigate()
-  const { refreshSession } = useAuth()
+  const { apiStatus, status } = useAuth()
   const [searchParams] = useSearchParams()
   const providerError = searchParams.get('auth_error')
   useEffect(() => {
@@ -496,12 +556,9 @@ function OAuthCallbackPage() {
       navigate(`/login?auth_error=${encodeURIComponent(providerError)}`, { replace: true })
       return
     }
-    let active = true
-    void refreshSession().then((authenticated) => {
-      if (active) navigate(authenticated ? '/dashboard' : '/login?auth_error=provider_failed', { replace: true })
-    })
-    return () => { active = false }
-  }, [navigate, providerError, refreshSession])
+    if (apiStatus === 'checking' || status === 'loading') return
+    navigate(status === 'authenticated' ? '/dashboard' : '/login?auth_error=provider_failed', { replace: true })
+  }, [apiStatus, navigate, providerError, status])
   return <main className="auth-callback" aria-live="polite">Completing your secure sign-in…</main>
 }
 

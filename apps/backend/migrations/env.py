@@ -4,15 +4,21 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from app.core.config import get_settings
-from app.db.session import Base
+from app.db.session import Base, normalize_database_url
+
+# Import models so Alembic sees all application tables in the shared metadata.
+from app.models import auth as auth_models
+from app.models import domain as domain_models
+
+_ = (auth_models, domain_models)
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
-database_url = get_settings().database_url
-config.set_main_option("sqlalchemy.url", database_url)
+database_url = normalize_database_url(get_settings().database_url)
+config.set_main_option("sqlalchemy.url", database_url.render_as_string(hide_password=False).replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:

@@ -26,7 +26,7 @@ def isolated_database():
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
-    yield
+    yield test_session
     app.dependency_overrides.clear()
     Base.metadata.drop_all(bind=test_engine)
     test_engine.dispose()

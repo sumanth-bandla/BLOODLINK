@@ -40,5 +40,8 @@ def provider_is_configured(name: str) -> bool:
 
 
 def callback_uri(name: str) -> str:
-    base_url = settings.backend_public_url or os.getenv("RENDER_EXTERNAL_URL") or "http://127.0.0.1:8000"
+    base_url = settings.backend_public_url or os.getenv("RENDER_EXTERNAL_URL")
+    if not base_url and (vercel_url := os.getenv("VERCEL_URL")):
+        base_url = vercel_url if vercel_url.startswith(("http://", "https://")) else f"https://{vercel_url}"
+    base_url = base_url or "http://127.0.0.1:8000"
     return f"{base_url.rstrip('/')}{settings.api_prefix}/auth/oauth/{name}/callback"

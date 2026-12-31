@@ -6,6 +6,7 @@ import ssl
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from typing import Literal, TypedDict
 from urllib.parse import urlencode
 
 import httpx
@@ -13,6 +14,7 @@ from authlib.integrations.base_client.errors import OAuthError
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field, TypeAdapter, ValidationError, field_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
@@ -61,7 +63,14 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
 
 
-def _cookie_settings() -> dict[str, object]:
+class RefreshCookieOptions(TypedDict):
+    httponly: bool
+    secure: bool
+    samesite: Literal["lax", "none"]
+    path: str
+
+
+def _cookie_settings() -> RefreshCookieOptions:
     settings = get_settings()
     production = settings.environment.lower() == "production"
     return {
@@ -85,12 +94,21 @@ def _clear_refresh_cookie(response: Response) -> None:
     response.delete_cookie("bloodlink_refresh", **_cookie_settings())
 
 
+def _validate_cookie_origin(request: Request) -> None:
+    origin = request.headers.get("origin")
+    allowed_origins = {configured.rstrip("/") for configured in get_settings().cors_origins}
+    if origin and origin.rstrip("/") not in allowed_origins:
+        raise HTTPException(status_code=403, detail="This request origin is not allowed")
+
+
 def _issue_session(user: User, db: Session, response: Response) -> TokenResponse:
     refresh_token, token_hash, expires = create_refresh_token()
-    db.add(RefreshToken(user_id=user.id, token_hash=token_hash, expires_at=expires))
+    session = RefreshToken(user_id=user.id, token_hash=token_hash, expires_at=expires)
+    db.add(session)
+    db.flush()
     db.commit()
     _set_refresh_cookie(response, refresh_token)
-    return TokenResponse(access_token=create_access_token(user.id, user.role))
+    return TokenResponse(access_token=create_access_token(user.id, user.role, session.id))
 
 
 def _token_digest(token: str) -> str:
@@ -171,7 +189,13 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
         role=payload.role,
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if db.query(User).filter(User.email == normalized_email).first():
+            raise HTTPException(status_code=409, detail="An account already uses this email")
+        raise
     db.refresh(user)
     return {"id": user.id, "email": user.email, "full_name": user.full_name, "role": user.role, "email_verified": user.email_verified}
 
@@ -189,9 +213,11 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
 @router.post("/refresh", response_model=TokenResponse)
 def refresh(
     response: Response,
+    request: Request,
     refresh_cookie: str | None = Cookie(default=None, alias="bloodlink_refresh"),
     db: Session = Depends(get_db),
 ):
+    _validate_cookie_origin(request)
     token = refresh_cookie
     if not token:
         _clear_refresh_cookie(response)
@@ -204,25 +230,29 @@ def refresh(
         RefreshToken.expires_at > now,
         User.deleted_at.is_(None),
         User.is_active.is_(True),
-    ).first()
+    ).with_for_update().first()
     if stored is None:
         _clear_refresh_cookie(response)
         raise HTTPException(status_code=401, detail="Invalid or expired session")
 
     stored.revoked_at = now
     new_refresh, new_hash, expires = create_refresh_token()
-    db.add(RefreshToken(user_id=stored.user_id, token_hash=new_hash, expires_at=expires))
+    new_session = RefreshToken(user_id=stored.user_id, token_hash=new_hash, expires_at=expires)
+    db.add(new_session)
+    db.flush()
     db.commit()
     _set_refresh_cookie(response, new_refresh)
-    return TokenResponse(access_token=create_access_token(stored.user_id, stored.user.role))
+    return TokenResponse(access_token=create_access_token(stored.user_id, stored.user.role, new_session.id))
 
 
 @router.post("/logout")
 def logout(
     response: Response,
+    request: Request,
     refresh_cookie: str | None = Cookie(default=None, alias="bloodlink_refresh"),
     db: Session = Depends(get_db),
 ):
+    _validate_cookie_origin(request)
     token = refresh_cookie
     if token:
         stored = db.query(RefreshToken).filter(

@@ -22,7 +22,8 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    if settings.environment.lower() != "production":
+        Base.metadata.create_all(bind=engine)
     yield
 
 

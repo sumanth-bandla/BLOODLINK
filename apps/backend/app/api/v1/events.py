@@ -1,10 +1,8 @@
-from jose import JWTError, jwt
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.security import get_user_from_access_token
 from app.db.session import get_db
-from app.models.auth import User
 from app.services.realtime import realtime_hub
 
 router = APIRouter(prefix="/events", tags=["real-time events"])
@@ -12,15 +10,7 @@ router = APIRouter(prefix="/events", tags=["real-time events"])
 
 @router.websocket("/ws")
 async def user_events(websocket: WebSocket, token: str = "", db: Session = Depends(get_db)):
-    user_id = None
-    try:
-        payload = jwt.decode(token, get_settings().jwt_secret, algorithms=["HS256"])
-        if payload.get("type") == "access":
-            user_id = payload.get("sub")
-    except JWTError:
-        pass
-
-    user = db.query(User).filter(User.id == user_id, User.is_active.is_(True), User.deleted_at.is_(None)).first()
+    user = get_user_from_access_token(token, db)
     if user is None:
         await websocket.close(code=4401, reason="Authentication required")
         return

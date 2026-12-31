@@ -124,7 +124,7 @@ npx.cmd supabase db reset
 Local Studio: <http://127.0.0.1:54323>
 Local PostgreSQL: `127.0.0.1:54322`
 
-The FastAPI application remains the app’s current authentication layer. The Supabase migration has RLS enabled; policies and a full Supabase Auth integration still need to be designed and reviewed before production use.
+The FastAPI API owns BLOODLINK authentication; Supabase is used as a PostgreSQL host, not as the identity provider. The API's production schema is managed by Alembic under `apps/backend/migrations`.
 
 ## 🧪 Validate changes
 
@@ -162,10 +162,17 @@ The frontend and API are separate Vercel projects backed by the same repository:
    | `BLOODLINK_WEB_APP_URL` | `https://bloodlink-eight-virid.vercel.app` |
    | `BLOODLINK_BACKEND_PUBLIC_URL` | The API project's assigned production origin |
 
-The API refuses to start in Vercel production unless `BLOODLINK_ENVIRONMENT` is `production`, both signing secrets are unique, and the database URL uses PostgreSQL. This prevents a misconfigured deployment from silently using development secrets or ephemeral SQLite storage.
+The API refuses to start in Vercel production unless `BLOODLINK_ENVIRONMENT` is `production`, both signing secrets are different and at least 32 characters, the web URL and CORS origins use HTTPS, and the database URL uses PostgreSQL with SSL. This prevents a misconfigured deployment from silently using development secrets or ephemeral SQLite storage.
 
-4. After the API deploys, set `VITE_API_URL` in the frontend project's Production environment to the API origin and redeploy the frontend.
-5. Verify `https://<api-domain>/api/v1/health` and `https://<api-domain>/api/v1/auth/providers`, then test registration, login, and WebSocket connections.
+4. Apply the database schema from `apps/backend` with the production database URL loaded privately in the migration environment:
+
+   ```powershell
+   python -m alembic upgrade head
+   ```
+
+   Production startup deliberately does not call `create_all`; do not deploy the API until this migration succeeds. Local development continues to create its SQLite schema automatically.
+5. After the API deploys, set `VITE_API_URL` in the frontend project's Production environment to the API origin and redeploy the frontend. This value is public, must be an HTTPS origin, and must not contain `/api/v1`.
+6. Verify `https://<api-domain>/api/v1/health` reports a connected database and the current migration, and `/api/v1/auth/providers` reports each configured provider. The login/register UI checks database and migration health before enabling authentication buttons.
 
 **Current web preview:** <https://bloodlink-eight-virid.vercel.app>
 
@@ -177,13 +184,13 @@ The public Vercel deployment currently serves the frontend only. Its backend URL
 
 ## 🔐 Authentication configuration
 
-Email/password registration and login use Argon2 password hashes and the BLOODLINK API. Access tokens stay in web-app memory; rotating refresh tokens are stored as HttpOnly cookies and revoked on logout or password reset. Production requires separate JWT and signed-session secrets. Private workspace routes require an active session. Public registration cannot assign the administrator role.
+Email/password registration and login use Argon2 password hashes and the BLOODLINK API. Access tokens stay in web-app memory and are bound to an active server-side session; rotating refresh tokens are stored as HttpOnly cookies and revoked on logout or password reset. Cookie refresh/logout requests validate the browser `Origin` against the CORS allowlist. Production requires separate JWT and signed-session secrets. Private workspace routes require an active session. Public registration cannot assign the administrator role.
 
 The default Vercel frontend and API domains are cross-site, so production refresh cookies use `SameSite=None; Secure`. Some browsers restrict cross-site cookies; for reliable production sessions, use frontend and API custom domains under the same site.
 
 Password recovery needs a real SMTP service. Set `BLOODLINK_SMTP_HOST`, `BLOODLINK_SMTP_PORT`, `BLOODLINK_SMTP_USERNAME`, `BLOODLINK_SMTP_PASSWORD`, and `BLOODLINK_SMTP_FROM_EMAIL` in the backend’s private environment. Until then, the API reports recovery as unavailable instead of pretending to send email.
 
-Social login uses provider authorization-code flows; no provider login is simulated. Configure each provider’s client ID and secret only in the backend environment:
+Social login uses provider authorization-code flows; no provider login is simulated. Configure the provider apps first, then set each client ID and secret only in the API project's private Production environment:
 
 | Provider | Backend variables | Exact callback URL |
 | --- | --- | --- |
@@ -191,7 +198,17 @@ Social login uses provider authorization-code flows; no provider login is simula
 | Facebook | `BLOODLINK_FACEBOOK_CLIENT_ID`, `BLOODLINK_FACEBOOK_CLIENT_SECRET` | `<BLOODLINK_BACKEND_PUBLIC_URL>/api/v1/auth/oauth/facebook/callback` |
 | LinkedIn | `BLOODLINK_LINKEDIN_CLIENT_ID`, `BLOODLINK_LINKEDIN_CLIENT_SECRET` | `<BLOODLINK_BACKEND_PUBLIC_URL>/api/v1/auth/oauth/linkedin/callback` |
 
-Set `BLOODLINK_BACKEND_PUBLIC_URL` to the API project's production origin and `BLOODLINK_WEB_APP_URL` to the exact frontend origin in the Vercel API project's environment. Google and LinkedIn sign-in require verified provider email claims. A provider can link to an existing account only when the stored email and provider both already prove ownership; otherwise BLOODLINK refuses unsafe automatic linking.
+Use the API project's stable production domain in `BLOODLINK_BACKEND_PUBLIC_URL`; do not register a one-off Vercel deployment URL. Set `BLOODLINK_WEB_APP_URL` to the exact frontend origin and include only that origin in `BLOODLINK_CORS_ORIGINS`. Google and LinkedIn sign-in require verified provider email claims. A provider can link to an existing account only when the stored email and provider both already prove ownership; otherwise BLOODLINK refuses unsafe automatic linking.
+
+### Provider application setup
+
+The callback URI for each provider is the exact URI in the table above. Replace `<BLOODLINK_BACKEND_PUBLIC_URL>` with the API's HTTPS origin, for example `https://api.example.com`. Do not use the frontend URL as the OAuth callback.
+
+- **Google:** In Google Cloud Console, select a project, configure the OAuth consent screen and authorized domains, then create an OAuth client of type **Web application**. Add the exact Google callback under **Authorized redirect URIs**. Add test users while the consent screen is in testing. Put the client ID and client secret in the API environment.
+- **Facebook:** In Meta for Developers, create an app, add **Facebook Login**, and set **Valid OAuth Redirect URIs** to the exact Facebook callback. Request the `email` and `public_profile` permissions, configure the app's public domain/privacy details, and switch to Live mode after Meta's required review. Put the app ID and app secret in the API environment.
+- **LinkedIn:** In LinkedIn Developers, create an app, request the **Sign In with LinkedIn using OpenID Connect** product, and add the exact LinkedIn callback under its authorized redirect URLs. Put the client ID and client secret in the API environment.
+
+After adding or rotating credentials, redeploy the API and confirm the provider reports `true` from `/api/v1/auth/providers`. Provider secrets must never use a `VITE_` variable or appear in browser bundles. OAuth callbacks issue a session only after the backend validates the provider response and identity; callback and state failures return the user to the login form without authenticating them.
 
 OAuth credentials and SMTP passwords must never be committed or placed in frontend `VITE_*` variables. Register the exact callback URLs above in each provider dashboard. The web app discovers which providers are actually configured and disables the rest.
 
