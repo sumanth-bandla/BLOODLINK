@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -41,10 +42,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def require_production_jwt_secret(self):
+        if os.getenv("VERCEL_ENV") == "production" and self.environment.lower() != "production":
+            raise ValueError("BLOODLINK_ENVIRONMENT must be set to production on Vercel")
         if self.environment.lower() == "production" and self.jwt_secret == _DEVELOPMENT_JWT_SECRET:
             raise ValueError("BLOODLINK_JWT_SECRET must be set to a unique value in production")
         if self.environment.lower() == "production" and self.session_secret == _DEVELOPMENT_SESSION_SECRET:
             raise ValueError("BLOODLINK_SESSION_SECRET must be set to a unique value in production")
+        if self.environment.lower() == "production" and self.database_url.lower().startswith("sqlite:"):
+            raise ValueError("BLOODLINK_DATABASE_URL must use PostgreSQL in production")
         return self
 
     model_config = SettingsConfigDict(

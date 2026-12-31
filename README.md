@@ -26,7 +26,7 @@
 | 🗄️ Data | SQLite for local development; PostgreSQL/Supabase configuration and schema migration |
 | 🧰 Infrastructure | Docker Compose definitions for PostgreSQL, Redis, API, and web |
 
-> **Scope note:** This is an actively developed foundation, not a fully production-ready medical platform. Password reset and email verification, production identity and authorization review, scalable multi-instance realtime delivery, and complete call features are not finished.
+> **Scope note:** This is an actively developed foundation, not a fully production-ready medical platform. Password-recovery email delivery requires SMTP credentials; social login requires real provider credentials; production identity and authorization review, scalable multi-instance realtime delivery, and complete call features remain outstanding.
 
 ## 🧭 Architecture
 
@@ -142,26 +142,36 @@ The backend tests use an isolated in-memory database so test accounts and reques
 
 After signing in, the web client opens an authenticated WebSocket at `/api/v1/events/ws`. It reconnects with refresh-token rotation and receives private messages, nearby request notifications, request events, and online-presence changes.
 
-The current event hub is process-local. A production deployment with multiple API instances needs a shared pub/sub transport (for example Redis) and additional monitoring, rate limits, and authorization review.
+The current event hub is process-local. Vercel Fluid Compute supports WebSockets, but function instances do not share this in-memory event state. Reliable broadcasts across instances need a shared pub/sub transport (for example Redis), along with additional monitoring, rate limits, and authorization review.
 
-## ▲ Deploy the web app on Vercel
+## ▲ Deploy BLOODLINK on Vercel
 
-The Vercel configuration is in [`apps/web/vercel.json`](apps/web/vercel.json). In Vercel, import the repository and set the project **Root Directory** to `apps/web`; Vercel will build the Vite app and apply the SPA route fallback.
+The frontend and API are separate Vercel projects backed by the same repository:
 
-Before making a usable public deployment:
+1. The frontend project uses **Root Directory** `apps/web` and [`apps/web/vercel.json`](apps/web/vercel.json) to build the Vite app and apply the SPA route fallback.
+2. Create a second Vercel project from this repository for the API, with **Root Directory** `apps/backend`. Vercel detects FastAPI from `app/main.py` and `requirements.txt`. [`apps/backend/vercel.json`](apps/backend/vercel.json) enables Fluid Compute and places the function in Mumbai (`bom1`), near the Supabase database.
+3. Configure the API project's Production environment variables before deploying:
 
-1. Create a Supabase PostgreSQL project. In its connection settings, select the session pooler for an IPv4-only host such as Render, require SSL, and keep the connection string private.
-2. Create a Render Blueprint from this repository. [`render.yaml`](render.yaml) configures the API and generates separate JWT and signed-session secrets. In the prompted `BLOODLINK_DATABASE_URL`, use the Supabase session-pooler URL. Standard `postgresql://` URLs are supported.
-3. Configure `VITE_API_URL` in the Vercel project’s Production environment to the Render API origin, then redeploy.
-4. Test sign-in, database-backed API calls, and WebSockets on the deployed site.
+   | Variable | Value |
+   | --- | --- |
+   | `BLOODLINK_ENVIRONMENT` | `production` |
+   | `BLOODLINK_DATABASE_URL` | Supabase session-pooler connection string with SSL; keep the password private |
+   | `BLOODLINK_JWT_SECRET` | Unique, randomly generated secret |
+   | `BLOODLINK_SESSION_SECRET` | A different unique, randomly generated secret |
+   | `BLOODLINK_CORS_ORIGINS` | `["https://bloodlink-eight-virid.vercel.app"]` |
+   | `BLOODLINK_WEB_APP_URL` | `https://bloodlink-eight-virid.vercel.app` |
+   | `BLOODLINK_BACKEND_PUBLIC_URL` | The API project's assigned production origin |
 
-The Render Blueprint uses its free plan to avoid unexpected charges; free services can sleep when idle and are not suitable for a time-critical production service. Upgrade only after selecting a paid plan. The API event hub is currently process-local, so multi-instance realtime requires shared pub/sub before scaling.
+The API refuses to start in Vercel production unless `BLOODLINK_ENVIRONMENT` is `production`, both signing secrets are unique, and the database URL uses PostgreSQL. This prevents a misconfigured deployment from silently using development secrets or ephemeral SQLite storage.
+
+4. After the API deploys, set `VITE_API_URL` in the frontend project's Production environment to the API origin and redeploy the frontend.
+5. Verify `https://<api-domain>/api/v1/health` and `https://<api-domain>/api/v1/auth/providers`, then test registration, login, and WebSocket connections.
 
 **Current web preview:** <https://bloodlink-eight-virid.vercel.app>
 
-The public Vercel deployment currently serves the frontend only. Its backend URL is intentionally unset, so sign-in, donor/request data, and live updates stay unavailable on that public preview until the FastAPI service and hosted database are deployed. Then add `VITE_API_URL` to the Vercel project’s Production environment and redeploy.
+The public Vercel deployment currently serves the frontend only. Its backend URL is intentionally unset, so sign-in, donor/request data, and live updates stay unavailable on that public preview until the separate FastAPI project and hosted database are connected. Password recovery additionally needs SMTP settings; social login needs real OAuth app credentials and callback URLs as described below.
 
-**Do not use localhost for the deployed `VITE_API_URL`.** A browser visitor’s `127.0.0.1` points to their own computer, not the BLOODLINK server. Vercel hosts the web app; it does not make the current local API or local database public. Android app builds/distribution are separate from Vercel and are not included in this web deployment.
+**Do not use localhost for the deployed `VITE_API_URL`.** A browser visitor’s `127.0.0.1` points to their own computer, not the BLOODLINK server. Android app builds/distribution are separate from this web/API deployment.
 
 **Android / Google Play:** the existing Expo screen still uses hard-coded sample counts and fictional requests, so it is not ready for a public Play Store release. A release also needs an authorized Expo/Google Play account, a production API URL, store listing assets, privacy/data-safety disclosures, and end-to-end testing. Do not publish it until those requirements are complete.
 
@@ -169,7 +179,7 @@ The public Vercel deployment currently serves the frontend only. Its backend URL
 
 Email/password registration and login use Argon2 password hashes and the BLOODLINK API. Access tokens stay in web-app memory; rotating refresh tokens are stored as HttpOnly cookies and revoked on logout or password reset. Production requires separate JWT and signed-session secrets. Private workspace routes require an active session. Public registration cannot assign the administrator role.
 
-The current Vercel and Render hosts are cross-site, so production refresh cookies use `SameSite=None; Secure`. Some browsers restrict cross-site cookies; for reliable production sessions, use frontend and API custom domains under the same site.
+The default Vercel frontend and API domains are cross-site, so production refresh cookies use `SameSite=None; Secure`. Some browsers restrict cross-site cookies; for reliable production sessions, use frontend and API custom domains under the same site.
 
 Password recovery needs a real SMTP service. Set `BLOODLINK_SMTP_HOST`, `BLOODLINK_SMTP_PORT`, `BLOODLINK_SMTP_USERNAME`, `BLOODLINK_SMTP_PASSWORD`, and `BLOODLINK_SMTP_FROM_EMAIL` in the backend’s private environment. Until then, the API reports recovery as unavailable instead of pretending to send email.
 
@@ -181,7 +191,7 @@ Social login uses provider authorization-code flows; no provider login is simula
 | Facebook | `BLOODLINK_FACEBOOK_CLIENT_ID`, `BLOODLINK_FACEBOOK_CLIENT_SECRET` | `<BLOODLINK_BACKEND_PUBLIC_URL>/api/v1/auth/oauth/facebook/callback` |
 | LinkedIn | `BLOODLINK_LINKEDIN_CLIENT_ID`, `BLOODLINK_LINKEDIN_CLIENT_SECRET` | `<BLOODLINK_BACKEND_PUBLIC_URL>/api/v1/auth/oauth/linkedin/callback` |
 
-On Render, `RENDER_EXTERNAL_URL` supplies the backend origin unless `BLOODLINK_BACKEND_PUBLIC_URL` is explicitly set. Set `BLOODLINK_WEB_APP_URL` to the exact frontend origin. Google and LinkedIn sign-in require verified provider email claims. A provider can link to an existing account only when the stored email and provider both already prove ownership; otherwise BLOODLINK refuses unsafe automatic linking.
+Set `BLOODLINK_BACKEND_PUBLIC_URL` to the API project's production origin and `BLOODLINK_WEB_APP_URL` to the exact frontend origin in the Vercel API project's environment. Google and LinkedIn sign-in require verified provider email claims. A provider can link to an existing account only when the stored email and provider both already prove ownership; otherwise BLOODLINK refuses unsafe automatic linking.
 
 OAuth credentials and SMTP passwords must never be committed or placed in frontend `VITE_*` variables. Register the exact callback URLs above in each provider dashboard. The web app discovers which providers are actually configured and disables the rest.
 
