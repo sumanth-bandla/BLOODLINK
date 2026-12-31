@@ -197,13 +197,15 @@
 .auth-submit:disabled { opacity: .65; }
 .auth-divider { display: flex; align-items: center; gap: 12px; margin: 18px 0 12px; color: #8b94a1; font-size: 10px; font-weight: 700; letter-spacing: .08em; }
 .auth-divider::before, .auth-divider::after { height: 1px; flex: 1; background: #e8eaee; content: ''; }
-.social-options { display: grid; gap: 8px; }
-.social-button { display: flex; min-height: 42px; align-items: center; justify-content: center; gap: 9px; border: 1px solid #dde1e6; border-radius: 8px; color: var(--navy); background: #fff; font-size: 12px; font-weight: 700; cursor: pointer; }
-.social-button:hover:not(:disabled) { border-color: #aab2bd; background: #f9fafb; }
+.social-options { display: grid; gap: 9px; }
+.social-button { position: relative; display: flex; min-height: 46px; align-items: center; justify-content: center; gap: 10px; border: 1px solid #dfe3e8; border-radius: 9px; color: var(--navy); background: #fff; font-size: 12px; font-weight: 700; cursor: pointer; transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease, transform .16s ease; }
+.social-button:hover:not(:disabled) { transform: translateY(-1px); border-color: #b8c1cc; background: #fbfcfd; box-shadow: 0 4px 12px rgba(36,52,72,.08); }
+.social-button:focus-visible { outline: 3px solid rgba(180,35,50,.22); outline-offset: 2px; }
 .social-button:disabled { color: #8b94a1; background: #f7f8fa; cursor: not-allowed; }
-.provider-mark { display: grid; width: 21px; height: 21px; place-items: center; border-radius: 50%; color: #fff; background: #4285f4; font-size: 12px; font-weight: 800; }
-.provider-mark.facebook { background: #1877f2; }
-.provider-mark.linkedin { border-radius: 4px; background: #0a66c2; }
+.provider-icon { width: 20px; height: 20px; flex: 0 0 20px; }
+.provider-icon.facebook { color: #1877f2; }
+.provider-icon.linkedin { color: #0a66c2; }
+.social-button:disabled .provider-icon { opacity: .55; }
 .auth-info { margin: 10px 0 0; padding: 10px 12px; border: 1px solid #d6e5f3; border-radius: 7px; color: #315b7d; background: #f3f8fc; font-size: 12px; line-height: 1.5; }
 .auth-description { margin: -12px 0 20px; color: #697586; font-size: 13px; line-height: 1.6; }
 .auth-loading, .auth-callback { display: grid; min-height: 100vh; place-items: center; color: var(--navy); font-weight: 700; }

@@ -36,6 +36,7 @@ const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://1
 type LiveEvent = { type: string; data?: Record<string, unknown>; user_id?: string; online?: boolean; available?: boolean }
 type AppUser = { id: string; full_name: string; email: string; role: string }
 type SessionStatus = 'loading' | 'authenticated' | 'anonymous' | 'unconfigured'
+type SocialProvider = 'google' | 'facebook' | 'linkedin'
 type AuthContextValue = {
   user: AppUser | null
   status: SessionStatus
@@ -43,6 +44,31 @@ type AuthContextValue = {
   setSession: (token: string) => Promise<void>
   refreshSession: () => Promise<boolean>
   signOut: () => Promise<void>
+}
+
+function SocialProviderIcon({ provider }: { provider: SocialProvider }) {
+  if (provider === 'google') {
+    return (
+      <svg aria-hidden="true" className="provider-icon google" viewBox="0 0 24 24">
+        <path fill="#4285f4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.05 5.05 0 0 1-2.22 3.31v2.77h3.58c2.1-1.93 3.28-4.77 3.28-8.09Z" />
+        <path fill="#34a853" d="M12 23c2.97 0 5.46-.99 7.28-2.66l-3.58-2.77c-.99.66-2.25 1.06-3.7 1.06-2.84 0-5.25-1.91-6.11-4.48H2.2v2.84C4.01 20.53 7.7 23 12 23Z" />
+        <path fill="#fbbc05" d="M5.89 14.15a6.96 6.96 0 0 1 0-4.3V7.01H2.2a11 11 0 0 0 0 9.98l3.69-2.84Z" />
+        <path fill="#ea4335" d="M12 5.37c1.62 0 3.08.56 4.23 1.67l3.17-3.17C17.45 2.15 14.97 1 12 1 7.7 1 4.01 3.47 2.2 7.01l3.69 2.84C6.75 7.28 9.16 5.37 12 5.37Z" />
+      </svg>
+    )
+  }
+  if (provider === 'facebook') {
+    return (
+      <svg aria-hidden="true" className="provider-icon facebook" viewBox="0 0 24 24">
+        <path fill="currentColor" d="M15.12 2H12.5C9.91 2 8.2 3.66 8.2 6.3v2.2H5.7v3.2h2.5V22h3.5V11.7h2.9l.46-3.2H11.7V6.6c0-.92.26-1.55 1.6-1.55h1.82V2Z" />
+      </svg>
+    )
+  }
+  return (
+    <svg aria-hidden="true" className="provider-icon linkedin" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M5.2 7.2a2.1 2.1 0 1 0 0-4.2 2.1 2.1 0 0 0 0 4.2ZM3.4 9h3.6v12H3.4zM9.4 9h3.45v1.64h.05c.48-.9 1.65-1.84 3.4-1.84 3.64 0 4.32 2.4 4.32 5.52V21h-3.6v-5.92c0-1.41-.03-3.23-1.97-3.23-1.97 0-2.27 1.54-2.27 3.13V21H9.2V9z" />
+    </svg>
+  )
 }
 type LiveContextValue = { events: LiveEvent[]; connection: 'connected' | 'connecting' | 'disconnected' | 'signed-out' | 'unconfigured'; user: AppUser | null }
 
@@ -375,7 +401,7 @@ function AuthPage({ mode, onSubmit, error, loading }: { mode: 'login' | 'registe
             {(['google', 'facebook', 'linkedin'] as const).map((provider) => {
               const label = provider === 'google' ? 'Google' : provider === 'facebook' ? 'Facebook' : 'LinkedIn'
               const enabled = Boolean(API_URL && providers[provider])
-              return <button className="social-button" type="button" key={provider} disabled={!enabled} title={enabled ? `Continue with ${label}` : `${label} sign-in is not configured`} onClick={() => window.location.assign(`${API_URL}/api/v1/auth/oauth/${provider}`)}><span className={`provider-mark ${provider}`}>{label[0]}</span>Continue with {label}</button>
+              return <button className={`social-button ${provider}`} type="button" key={provider} disabled={!enabled} title={enabled ? `Continue with ${label}` : `${label} sign-in is not configured`} onClick={() => window.location.assign(`${API_URL}/api/v1/auth/oauth/${provider}`)}><SocialProviderIcon provider={provider} /><span>Continue with {label}</span></button>
             })}
           </div>
           {providerError && <p className="auth-info" role="status">{providerError}</p>}
