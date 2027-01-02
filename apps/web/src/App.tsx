@@ -306,6 +306,7 @@ function App() {
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/auth/callback" element={<OAuthCallbackPage />} />
         <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
         <Route path="/donors" element={<ProtectedRoute><DonorsPage /></ProtectedRoute>} />
@@ -392,10 +393,22 @@ function RegisterPage() {
     setError('')
     setLoading(true)
     const form = new FormData(event.currentTarget)
+    const password = String(form.get('password') || '')
+    const confirmPassword = String(form.get('confirmPassword') || '')
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.')
+      setLoading(false)
+      return
+    }
+    if (!form.get('termsAccepted')) {
+      setError('Please accept the Terms of Service and Privacy Policy.')
+      setLoading(false)
+      return
+    }
     try {
       await apiFetch('/auth/register', {
         method: 'POST',
-        body: JSON.stringify({ full_name: form.get('fullName'), email: form.get('email'), password: form.get('password'), role: form.get('role') }),
+        body: JSON.stringify({ full_name: form.get('fullName'), email: form.get('email'), password, role: form.get('role') }),
       })
       navigate('/login?registered=1')
     } catch (caught) {
@@ -459,7 +472,9 @@ function AuthPage({ mode, onSubmit, error, loading }: { mode: 'login' | 'registe
           <label>Email address<input name="email" type="email" autoComplete="email" required placeholder="you@example.com" /></label>
           {register && <label>Account role<select name="role" defaultValue="donor"><option value="donor">Donor</option><option value="requester">Blood Requester</option><option value="hospital">Hospital Representative</option><option value="blood_bank">Blood Bank Representative</option></select></label>}
           <label className="password-label">Password<div className="password-input-wrap"><input name="password" type={showPassword ? 'text' : 'password'} required minLength={register ? 10 : 1} maxLength={128} autoComplete={register ? 'new-password' : 'current-password'} placeholder={register ? 'At least 10 characters' : 'Enter your password'} /><button className="password-toggle" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword((shown) => !shown)}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>
-          {!register && <Link className="forgot-link" to="/forgot-password">Forgot password?</Link>}
+          {register && <label className="password-label">Confirm password<div className="password-input-wrap"><input name="confirmPassword" type={showPassword ? 'text' : 'password'} required minLength={10} maxLength={128} autoComplete="new-password" placeholder="Re-enter your password" /></div></label>}
+          {register && <label className="auth-checkbox" style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', fontWeight: 400 }}><input name="termsAccepted" type="checkbox" required style={{ width: 'auto' }} /><span>I agree to the BLOODLINK Terms of Service and Privacy Policy.</span></label>}
+          {!register && <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}><label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', fontWeight: 400, margin: 0 }}><input name="rememberMe" type="checkbox" defaultChecked style={{ width: 'auto' }} /><span>Remember me</span></label><Link className="forgot-link" to="/forgot-password">Forgot password?</Link></div>}
           {!register && registered && <p className="success-message" role="status">Your account is ready. Sign in to continue.</p>}
           {callbackError && <p className="form-error" role="alert">{authErrorMessages[callbackError] || 'Sign-in could not be completed.'}</p>}
           {error && <p className="form-error" role="alert">{error}</p>}
@@ -544,6 +559,78 @@ function ResetPasswordPage() {
 
 function AuthFrame({ children }: { children: ReactNode }) {
   return <main className="auth-shell"><section className="auth-brand-panel"><Link className="landing-brand auth-brand" to="/"><span><Droplets size={22} /></span>BLOODLINK</Link><div><h2>One connection can make a difference.</h2><p>Securely connect with a trusted donation network.</p></div></section><section className="auth-form-panel">{children}</section></main>
+}
+
+function VerifyEmailPage() {
+  const { apiStatus } = useAuth()
+  const [searchParams] = useSearchParams()
+  const token = searchParams.get('token') || ''
+  const [status, setStatus] = useState<'verifying' | 'verified' | 'error' | 'idle'>(token ? 'verifying' : 'idle')
+  const [message, setMessage] = useState('')
+  const [resendEmail, setResendEmail] = useState('')
+  const [resendNotice, setResendNotice] = useState('')
+  const [resendError, setResendError] = useState('')
+  const [resending, setResending] = useState(false)
+
+  useEffect(() => {
+    if (!token || apiStatus !== 'available') return
+    let active = true
+    setStatus('verifying')
+    apiFetch<{ message: string }>(`/auth/verify-email?token=${encodeURIComponent(token)}`)
+      .then((res) => {
+        if (!active) return
+        setStatus('verified')
+        setMessage(res.message)
+      })
+      .catch((caught) => {
+        if (!active) return
+        setStatus('error')
+        setMessage(caught instanceof Error ? caught.message : 'This verification link is invalid or expired.')
+      })
+    return () => { active = false }
+  }, [token, apiStatus])
+
+  async function resend(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setResendError('')
+    setResendNotice('')
+    setResending(true)
+    try {
+      const res = await apiFetch<{ message: string }>('/auth/send-verification', {
+        method: 'POST',
+        body: JSON.stringify({ email: resendEmail }),
+      })
+      setResendNotice(res.message)
+    } catch (caught) {
+      setResendError(caught instanceof Error ? caught.message : 'Could not resend verification email.')
+    } finally {
+      setResending(false)
+    }
+  }
+
+  return (
+    <AuthFrame>
+      <div className="auth-form">
+        <p className="eyebrow">EMAIL VERIFICATION</p>
+        <h1>{status === 'verified' ? 'Email verified' : 'Verify your email'}</h1>
+        {status === 'verifying' && <p className="auth-info" role="status">Verifying your email address…</p>}
+        {status === 'verified' && <p className="success-message" role="status">{message}</p>}
+        {status === 'error' && <p className="form-error" role="alert">{message}</p>}
+        {status !== 'verified' && (
+          <form onSubmit={resend} style={{ display: 'grid', gap: '12px', marginTop: '8px' }}>
+            <label>Resend verification email<input type="email" required autoComplete="email" placeholder="you@example.com" value={resendEmail} onChange={(e) => setResendEmail(e.target.value)} /></label>
+            {resendError && <p className="form-error" role="alert">{resendError}</p>}
+            {resendNotice && <p className="auth-info" role="status">{resendNotice}</p>}
+            <button className="auth-submit" type="submit" disabled={resending || apiStatus !== 'available'}>
+              {resending && <LoaderCircle className="button-spinner" size={17} aria-hidden="true" />}
+              {resending ? 'Sending…' : 'Resend verification link'}
+            </button>
+          </form>
+        )}
+        <p className="auth-switch"><Link to="/login">Continue to sign in</Link></p>
+      </div>
+    </AuthFrame>
+  )
 }
 
 function OAuthCallbackPage() {

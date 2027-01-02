@@ -224,3 +224,61 @@ def test_registration_rejects_whitespace_only_name():
         "password": "SecurePass123!",
     })
     assert response.status_code == 422
+
+
+def test_email_verification_flow_and_token_reuse_rejection(monkeypatch):
+    from app.core.rate_limit import rate_limiter
+
+    rate_limiter.reset()
+    settings = get_settings()
+    monkeypatch.setattr(settings, "smtp_host", "smtp.example.test")
+    monkeypatch.setattr(settings, "smtp_from_email", "no-reply@example.test")
+    captured: dict[str, str] = {}
+    monkeypatch.setattr(
+        auth,
+        "send_verification_email",
+        lambda email, token, raise_on_unconfigured=True: captured.update(email=email, token=token) or True,
+    )
+
+    email = f"verify-{uuid.uuid4()}@example.com"
+    reg = client.post("/api/v1/auth/register", json={
+        "full_name": "Verify User",
+        "email": email,
+        "password": "SecurePass123!",
+    })
+    assert reg.status_code == 201
+    assert reg.json()["email_verified"] is False
+    assert captured["email"] == email
+    first_token = captured["token"]
+
+    resend = client.post("/api/v1/auth/send-verification", json={"email": email})
+    assert resend.status_code == 202
+    second_token = captured["token"]
+    assert second_token != first_token
+
+    # Old token should be invalidated
+    old_attempt = client.get("/api/v1/auth/verify-email", params={"token": first_token})
+    assert old_attempt.status_code == 400
+
+    # New token succeeds
+    verified = client.get("/api/v1/auth/verify-email", params={"token": second_token})
+    assert verified.status_code == 200
+
+    # Reusing the same token fails
+    reuse = client.get("/api/v1/auth/verify-email", params={"token": second_token})
+    assert reuse.status_code == 400
+
+
+def test_login_rate_limiting():
+    from app.core.rate_limit import rate_limiter
+
+    rate_limiter.reset()
+    email = f"ratelimit-{uuid.uuid4()}@example.com"
+    for _ in range(10):
+        resp = client.post("/api/v1/auth/login", json={"email": email, "password": "WrongPassword123!"})
+        assert resp.status_code == 401
+
+    blocked = client.post("/api/v1/auth/login", json={"email": email, "password": "WrongPassword123!"})
+    assert blocked.status_code == 429
+    assert "Retry-After" in blocked.headers
+    rate_limiter.reset()

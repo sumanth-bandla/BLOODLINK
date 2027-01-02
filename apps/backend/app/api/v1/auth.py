@@ -19,14 +19,22 @@ from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from app.core.config import get_settings
+from app.core.email import (
+    send_password_changed_notification,
+    send_password_reset_email,
+    send_verification_email,
+    smtp_is_configured,
+)
 from app.core.oauth import callback_uri, oauth, provider_is_configured
+from app.core.rate_limit import client_identifier, rate_limiter
 from app.core.security import create_access_token, create_refresh_token, get_current_user, hash_password, verify_password
 from app.db.session import get_db
-from app.models.auth import OAuthIdentity, PasswordResetToken, RefreshToken, User
+from app.models.auth import EmailVerificationToken, OAuthIdentity, PasswordResetToken, RefreshToken, User
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 logger = logging.getLogger(__name__)
 SUPPORTED_PROVIDERS = ("google", "facebook", "linkedin")
+_password_reset_email = send_password_reset_email
 
 
 class RegisterRequest(BaseModel):
@@ -50,6 +58,10 @@ class LoginRequest(BaseModel):
 
 
 class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class SendVerificationRequest(BaseModel):
     email: EmailStr
 
 
@@ -197,12 +209,22 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
             raise HTTPException(status_code=409, detail="An account already uses this email")
         raise
     db.refresh(user)
+    raw_token = secrets.token_urlsafe(32)
+    db.add(EmailVerificationToken(
+        user_id=user.id,
+        token_hash=_token_digest(raw_token),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
+    ))
+    db.commit()
+    send_verification_email(user.email, raw_token, raise_on_unconfigured=False)
     return {"id": user.id, "email": user.email, "full_name": user.full_name, "role": user.role, "email_verified": user.email_verified}
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == str(payload.email).lower(), User.deleted_at.is_(None)).first()
+def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    normalized_email = str(payload.email).lower()
+    rate_limiter.check(f"login:{client_identifier(request)}:{normalized_email}", max_requests=10, window_seconds=300)
+    user = db.query(User).filter(User.email == normalized_email, User.deleted_at.is_(None)).first()
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not user.is_active:
@@ -267,12 +289,10 @@ def logout(
 
 
 @router.post("/forgot-password", status_code=status.HTTP_202_ACCEPTED)
-def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db)):
-    settings = get_settings()
-    if not settings.smtp_host or not settings.smtp_from_email:
+def forgot_password(payload: ForgotPasswordRequest, request: Request, db: Session = Depends(get_db)):
+    rate_limiter.check(f"forgot:{client_identifier(request)}", max_requests=5, window_seconds=300)
+    if not smtp_is_configured():
         raise HTTPException(status_code=503, detail="Password reset email is not configured")
-    if bool(settings.smtp_username) != bool(settings.smtp_password):
-        raise HTTPException(status_code=503, detail="Password reset email is not configured correctly")
 
     message = {"message": "If that address is registered, a password reset link will be sent."}
     user = db.query(User).filter(User.email == str(payload.email).lower(), User.deleted_at.is_(None)).first()
@@ -319,7 +339,60 @@ def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db))
     ):
         active_session.revoked_at = now
     db.commit()
+    send_password_changed_notification(user.email)
     return {"message": "Password reset. Sign in with your new password."}
+
+
+@router.post("/send-verification", status_code=status.HTTP_202_ACCEPTED)
+def send_verification(payload: SendVerificationRequest, request: Request, db: Session = Depends(get_db)):
+    rate_limiter.check(f"verify-send:{client_identifier(request)}", max_requests=5, window_seconds=300)
+    if not smtp_is_configured():
+        raise HTTPException(status_code=503, detail="Verification email is not configured")
+
+    message = {"message": "If that address is registered and unverified, a verification link will be sent."}
+    user = db.query(User).filter(User.email == str(payload.email).lower(), User.deleted_at.is_(None)).first()
+    if user is None or not user.is_active or user.email_verified:
+        return message
+
+    now = datetime.now(timezone.utc)
+    for previous in db.query(EmailVerificationToken).filter(
+        EmailVerificationToken.user_id == user.id,
+        EmailVerificationToken.used_at.is_(None),
+    ):
+        previous.used_at = now
+
+    raw_token = secrets.token_urlsafe(32)
+    db.add(EmailVerificationToken(
+        user_id=user.id,
+        token_hash=_token_digest(raw_token),
+        expires_at=now + timedelta(hours=24),
+    ))
+    db.commit()
+    send_verification_email(user.email, raw_token, raise_on_unconfigured=True)
+    return message
+
+
+@router.get("/verify-email")
+def verify_email(token: str, db: Session = Depends(get_db)):
+    if len(token) < 32 or len(token) > 128:
+        raise HTTPException(status_code=400, detail="This verification link is invalid or expired")
+    now = datetime.now(timezone.utc)
+    verification_token = db.query(EmailVerificationToken).filter(
+        EmailVerificationToken.token_hash == _token_digest(token),
+        EmailVerificationToken.used_at.is_(None),
+        EmailVerificationToken.expires_at > now,
+    ).first()
+    if verification_token is None:
+        raise HTTPException(status_code=400, detail="This verification link is invalid or expired")
+
+    user = db.query(User).filter(User.id == verification_token.user_id, User.deleted_at.is_(None)).first()
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=400, detail="This verification link is invalid or expired")
+
+    user.email_verified = True
+    verification_token.used_at = now
+    db.commit()
+    return {"message": "Email verified. You can now sign in."}
 
 
 @router.get("/oauth/{provider}")
