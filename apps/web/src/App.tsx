@@ -33,7 +33,7 @@ const navItems = [
   { label: 'Notifications', icon: Bell, to: '/notifications' },
 ]
 
-const API_URL = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')).replace(/\/+$/, '')
+const API_URL = (import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')).replace(/\/+$/, '')
 type LiveEvent = { type: string; data?: Record<string, unknown>; user_id?: string; online?: boolean; available?: boolean }
 type AppUser = { id: string; full_name: string; email: string; role: string }
 type SessionStatus = 'loading' | 'authenticated' | 'anonymous' | 'unconfigured' | 'unavailable'
